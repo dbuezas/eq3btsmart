@@ -383,7 +383,7 @@ class Thermostat:
             duration,
         )
         self._verify_temperature(temperature)
-        if duration.seconds < 0 and duration.seconds > 3600:
+        if not 0 <= duration.total_seconds() <= 3600:
             raise ValueError
 
         value = struct.pack(
