@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from homeassistant.components.climate import ClimateEntity, HVACMode
@@ -105,7 +104,8 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        asyncio.get_event_loop().create_task(self._async_scan_loop())
+        # Not awaited by Home Assistant's start, which an unreachable thermostat would hold up.
+        self.hass.async_create_background_task(self._async_scan_loop(), f"{DOMAIN} scan {self.entity_id}")
         # Follow the external sensor live, not only when the thermostat itself changes.
         if self._conf_external_temp_sensor:
             self.async_on_remove(

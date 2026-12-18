@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 from homeassistant.components import bluetooth
@@ -127,7 +126,7 @@ class FirmwareVersionSensor(Base):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        asyncio.get_event_loop().create_task(self.fetch_serial())
+        self.hass.async_create_background_task(self.fetch_serial(), f"{DOMAIN} serial {self.entity_id}")
 
     async def fetch_serial(self):
         try:
