@@ -171,6 +171,8 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     @property
     def hvac_action(self) -> str | None:
         """Return the current running hvac operation."""
+        if self._thermostat.mode == Mode.Unknown or self._thermostat.valve_state is None:
+            return None
         if self._thermostat.mode == Mode.Off:
             return HVACAction.OFF
         if self._thermostat.valve_state == 0:

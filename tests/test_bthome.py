@@ -334,5 +334,7 @@ async def test_an_unknown_mode_is_not_off(hass, valve):
     valve.reachable = False
     await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={"scan_interval": 1440})
     assert hass.states.get(CLIMATE).state == "unknown"
+    assert hass.states.get(CLIMATE).attributes.get("hvac_action") is None
     await broadcast(hass, flags(mode=0))
     assert hass.states.get(CLIMATE).state == "auto"
+
