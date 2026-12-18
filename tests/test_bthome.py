@@ -1,4 +1,4 @@
-"""Run from the repository root with pytest-homeassistant-custom-component and bthome-ble."""
+"""Run from the repository root: pip install -r requirements_test.txt, then pytest."""
 import time
 from datetime import timedelta
 from unittest.mock import patch
