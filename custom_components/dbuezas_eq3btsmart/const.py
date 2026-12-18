@@ -1,4 +1,5 @@
 """Constants for EQ3 Bluetooth Smart Radiator Valves."""
+from datetime import timedelta
 from .python_eq3bt.eq3bt.eq3btsmart import Mode
 from homeassistant.components.climate import HVACMode
 from enum import Enum
@@ -40,7 +41,8 @@ CONF_EXTERNAL_TEMP_SENSOR = "conf_external_temp_sensor"
 CONF_STAY_CONNECTED = "conf_stay_connected"
 CONF_DEBUG_MODE = "conf_debug_mode"
 
-DEFAULT_SCAN_INTERVAL = 1  # minutes
+# The state comes from the BTHome broadcast; a read is a fallback, and each costs battery.
+SCAN_INTERVAL = timedelta(days=1)
 
 
 class Adapter(str, Enum):

@@ -90,7 +90,7 @@ async def setup_trv(hass, bthome=True, **options):
     if bthome:
         await setup(hass, "bthome")
         await broadcast(hass, numbers(11, 20, 50), flags())
-    options = {"scan_interval": 1440, "conf_current_temp_selector": "ROOM", **options}
+    options = {"conf_current_temp_selector": "ROOM", **options}
     return await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options=options)
 
 
@@ -332,7 +332,7 @@ async def test_an_unknown_mode_is_not_off(hass, valve):
     await setup(hass, "bthome")
     await broadcast(hass, numbers(11, 20, 50))
     valve.reachable = False
-    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={"scan_interval": 1440})
+    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={})
     assert hass.states.get(CLIMATE).state == "unknown"
     assert hass.states.get(CLIMATE).attributes.get("hvac_action") is None
     await broadcast(hass, flags(mode=0))

@@ -1,7 +1,7 @@
 from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_MAC, CONF_NAME, CONF_SCAN_INTERVAL
+from homeassistant.const import CONF_MAC, CONF_NAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.device_registry import format_mac
@@ -22,7 +22,6 @@ from .const import (
     CurrentTemperatureSelector,
     DEFAULT_ADAPTER,
     DEFAULT_CURRENT_TEMP_SELECTOR,
-    DEFAULT_SCAN_INTERVAL,
     DEFAULT_STAY_CONNECTED,
     DOMAIN,
     TargetTemperatureSelector,
@@ -139,14 +138,6 @@ class OptionsFlowHandler(OptionsFlow):
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_SCAN_INTERVAL,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                            )
-                        },
-                    ): cv.positive_float,
                     vol.Required(
                         CONF_CURRENT_TEMP_SELECTOR,
                         description={

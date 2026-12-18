@@ -16,7 +16,6 @@ from homeassistant.components.climate.const import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
-    CONF_SCAN_INTERVAL,
     PRECISION_TENTHS,
     UnitOfTemperature,
 )
@@ -31,10 +30,10 @@ from .const import (
     CONF_EXTERNAL_TEMP_SENSOR,
     CONF_TARGET_TEMP_SELECTOR,
     DEFAULT_CURRENT_TEMP_SELECTOR,
-    DEFAULT_SCAN_INTERVAL,
     DEFAULT_TARGET_TEMP_SELECTOR,
     DOMAIN,
     EQ_TO_HA_HVAC,
+    SCAN_INTERVAL,
     HA_TO_EQ_HVAC,
     CurrentTemperatureSelector,
     Preset,
@@ -63,9 +62,6 @@ async def async_setup_entry(
     new_entities = [
         EQ3Climate(
             thermostat=eq3,
-            scan_interval=config_entry.options.get(
-                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-            ),
             conf_current_temp_selector=config_entry.options.get(
                 CONF_CURRENT_TEMP_SELECTOR, DEFAULT_CURRENT_TEMP_SELECTOR
             ),
@@ -91,14 +87,12 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     def __init__(
         self,
         thermostat: Thermostat,
-        scan_interval: float,
         conf_current_temp_selector: CurrentTemperatureSelector,
         conf_target_temp_selector: TargetTemperatureSelector,
         conf_external_temp_sensor: str,
     ):
         """Initialize the thermostat."""
         self._thermostat = thermostat
-        self._scan_interval = scan_interval
         self._conf_current_temp_selector = conf_current_temp_selector
         self._conf_target_temp_selector = conf_target_temp_selector
         self._conf_external_temp_sensor = conf_external_temp_sensor
@@ -156,7 +150,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         await self.async_scan()
         if self._platform_state != EntityPlatformState.REMOVED:
             self._cancel_timer = async_call_later(
-                self.hass, timedelta(minutes=self._scan_interval), self._async_scan_loop
+                self.hass, SCAN_INTERVAL, self._async_scan_loop
             )
 
     @callback
