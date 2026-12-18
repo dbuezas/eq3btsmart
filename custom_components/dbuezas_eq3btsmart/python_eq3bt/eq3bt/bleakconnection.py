@@ -20,6 +20,7 @@ from typing import cast
 from bleak.backends.device import BLEDevice
 
 REQUEST_TIMEOUT = 5
+CONNECT_ATTEMPTS = 2
 # TEST (eq3-firmware-mod HA205): with "stay connected" off, keep the link this many seconds after the
 # last request, then disconnect -- so a burst of changes shares one connect, and an idle thermostat
 # holds no link (a held link halves the advert rate a scanner receives, FINDINGS.md).
@@ -140,15 +141,8 @@ class BleakConnection:
             )
             if self._ble_device == None:
                 raise Exception("Device not found")
-
-            self._conn = await establish_connection(
-                client_class=BleakClient,
-                device=self._ble_device,
-                name=self._name,
-                disconnected_callback=lambda client: self._on_connection_event(),
-                max_attempts=2,
-                use_services_cache=True,
-            )
+            # Home Assistant's client picks the adapter or proxy itself.
+            client_class = BleakClient
         else:
             device_advertisement_datas = sorted(
                 bluetooth.async_scanner_devices_by_address(
@@ -178,13 +172,18 @@ class BleakConnection:
                 d_and_a = list[0]
             self.rssi = d_and_a.advertisement.rssi
             self._ble_device = d_and_a.ble_device
-            UnwrappedBleakClient = cast(type[BleakClient], BleakClient.__bases__[0])
-            self._conn = UnwrappedBleakClient(
-                self._ble_device,
-                disconnected_callback=lambda client: self._on_connection_event(),
-                dangerous_use_bleak_cache=True,
-            )
-            await self._conn.connect()
+            # The plain bleak client connects through the adapter of this device entry.
+            client_class = cast(type[BleakClient], BleakClient.__bases__[0])
+
+        # The connection is retried here, the same way on every adapter.
+        self._conn = await establish_connection(
+            client_class=client_class,
+            device=self._ble_device,
+            name=self._name,
+            disconnected_callback=lambda client: self._on_connection_event(),
+            max_attempts=CONNECT_ATTEMPTS,
+            use_services_cache=True,
+        )
 
         self._on_connection_event()
 

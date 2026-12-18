@@ -1,4 +1,5 @@
 """Run from the repository root: pip install -r requirements_test.txt, then pytest."""
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -372,3 +373,25 @@ async def test_a_failed_request_is_tried_once(hass):
         with pytest.raises(Exception, match="Device not found"):
             await conn.async_make_request(bytes([0x03]))
     assert len(tries) == 1
+
+
+async def test_a_chosen_adapter_also_connects_with_retries(hass):
+    """With a fixed adapter, the connection goes through establish_connection too."""
+    module = "custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection"
+    device = BLEDevice(MAC, "CC-RT-BLE", {"props": {"Adapter": "/org/bluez/hci1"}})
+    seen = type("Seen", (), {"ble_device": device, "advertisement": type("A", (), {"rssi": -60})()})()
+    calls = []
+
+    async def establish(client_class, device, **kwargs):
+        calls.append((client_class, device))
+        raise Exception("no link")
+
+    conn = BleakConnection(MAC, "TRV", "/org/bluez/hci1", stay_connected=True, hass=hass, callback=None)
+    with (
+        patch(f"{module}.bluetooth.async_scanner_devices_by_address", return_value=[seen]),
+        patch(f"{module}.establish_connection", establish),
+        pytest.raises(Exception, match="no link"),
+    ):
+        await conn.async_get_connection()
+    wrapped = sys.modules[module].BleakClient
+    assert calls == [(wrapped.__bases__[0], device)]  # the plain client, not Home Assistant's
