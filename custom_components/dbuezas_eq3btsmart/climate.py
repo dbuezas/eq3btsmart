@@ -43,6 +43,7 @@ from .const import (
     Preset,
     TargetTemperatureSelector,
 )
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import (
     EQ3BT_MAX_TEMP,
     EQ3BT_OFF_TEMP,
@@ -51,6 +52,7 @@ from .python_eq3bt.eq3bt.eq3btsmart import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+OFF_RETRY = timedelta(minutes=2)
 DEVICE_SCHEMA = vol.Schema({vol.Required(CONF_MAC): cv.string})
 
 
@@ -87,7 +89,7 @@ async def async_setup_entry(
     )
 
 
-class EQ3Climate(ClimateEntity):
+class EQ3Climate(EQ3Entity, ClimateEntity):
     """Representation of an eQ-3 Bluetooth Smart thermostat."""
 
     def __init__(
@@ -100,14 +102,12 @@ class EQ3Climate(ClimateEntity):
     ):
         """Initialize the thermostat."""
         self._thermostat = thermostat
-        self._thermostat.register_update_callback(self._on_updated)
         self._scan_interval = scan_interval
         self._conf_current_temp_selector = conf_current_temp_selector
         self._conf_target_temp_selector = conf_target_temp_selector
         self._conf_external_temp_sensor = conf_external_temp_sensor
         self._target_temperature_to_set = None
         self._is_setting_temperature = False
-        self._is_available = False
         self._cancel_timer = None
         # This is the main entity of the device and should use the device name.
         # See https://developers.home-assistant.io/docs/core/entity#has_entity_name-true-mandatory-for-new-integrations
@@ -132,6 +132,7 @@ class EQ3Climate(ClimateEntity):
         )
 
     async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
         asyncio.get_event_loop().create_task(self._async_scan_loop())
         # TEST (eq3-firmware-mod HA205): follow the external room sensor live. Without this the
         # card's current temperature changed only when the thermostat itself updated -- once per
@@ -164,23 +165,12 @@ class EQ3Climate(ClimateEntity):
 
     @callback
     def _on_updated(self):
-        self._is_available = True
         if self._target_temperature_to_set == self._thermostat.target_temperature:
             self._is_setting_temperature = False
         if not self._is_setting_temperature:
             # temperature may have been updated from the thermostat
             self._target_temperature_to_set = self._thermostat.target_temperature
-        if self.entity_id is None:
-            _LOGGER.warn(
-                "[%s] Updated but the entity is not loaded", self._thermostat.name
-            )
-            return
         self.schedule_update_ha_state()
-
-    @property
-    def available(self) -> bool:
-        """Return if thermostat is available."""
-        return self._is_available
 
     @property
     def hvac_action(self) -> str | None:
@@ -205,6 +195,8 @@ class EQ3Climate(ClimateEntity):
             return self._target_temperature_to_set
         if self._conf_current_temp_selector == CurrentTemperatureSelector.DEVICE:
             return self._thermostat.target_temperature
+        if self._conf_current_temp_selector == CurrentTemperatureSelector.ROOM:
+            return self._thermostat.room_temperature
         if self._conf_current_temp_selector == CurrentTemperatureSelector.ENTITY:
             state = self.hass.states.get(self._conf_external_temp_sensor)
             if state is not None:
@@ -283,7 +275,21 @@ class EQ3Climate(ClimateEntity):
             self._is_setting_temperature = False
         self.async_schedule_update_ha_state()
 
-        await self._thermostat.async_set_mode(HA_TO_EQ_HVAC[hvac_mode])
+        try:
+            await self._thermostat.async_set_mode(HA_TO_EQ_HVAC[hvac_mode])
+        except Exception:
+            if self._is_setting_temperature:
+                # Still pending for the next poll, which can be hours away: try once, sooner.
+                self.async_on_remove(
+                    async_call_later(self.hass, OFF_RETRY, self._async_retry_off)
+                )
+            raise
+
+    async def _async_retry_off(self, now):
+        if self._is_setting_temperature:
+            await self.async_scan()
+            self._is_setting_temperature = False
+            self._on_updated()
 
     @property
     def preset_mode(self):
@@ -357,8 +363,7 @@ class EQ3Climate(ClimateEntity):
             if self._is_setting_temperature:
                 await self.async_set_temperature_now()
         except Exception as ex:
-            self._is_available = False
-            self.schedule_update_ha_state()
+            self._thermostat.handle_read_failed()
             _LOGGER.error(
                 "[%s] Error updating: %s",
                 self._thermostat.name,

@@ -3,6 +3,7 @@ from .const import DOMAIN
 import logging
 
 from homeassistant.helpers.device_registry import format_mac
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import (
     EQ3BT_MAX_OFFSET,
     EQ3BT_MAX_TEMP,
@@ -39,9 +40,8 @@ async def async_setup_entry(
     async_add_entities(new_devices)
 
 
-class Base(NumberEntity):
+class Base(EQ3Entity, NumberEntity):
     def __init__(self, _thermostat: Thermostat):
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
         self._attr_device_class = "temperature"
@@ -125,9 +125,8 @@ class WindowOpenTemperature(Base):
         )
 
 
-class WindowOpenTimeout(NumberEntity):
+class WindowOpenTimeout(EQ3Entity, NumberEntity):
     def __init__(self, _thermostat: Thermostat):
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
         self._attr_mode = NumberMode.BOX
@@ -162,7 +161,7 @@ class WindowOpenTimeout(NumberEntity):
         )
 
 
-class AwayForHours(RestoreNumber):
+class AwayForHours(EQ3Entity, RestoreNumber):
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
@@ -186,6 +185,7 @@ class AwayForHours(RestoreNumber):
 
     async def async_added_to_hass(self) -> None:
         """Restore last state."""
+        await super().async_added_to_hass()
 
         data = await self.async_get_last_number_data()
         if data and data.native_value != None:
@@ -217,6 +217,7 @@ class AwayTemperature(Base, RestoreNumber):
 
     async def async_added_to_hass(self) -> None:
         """Restore last state."""
+        await super().async_added_to_hass()
         data = await self.async_get_last_number_data()
         if data and data.native_value != None:
             self._thermostat.default_away_temp = data.native_value

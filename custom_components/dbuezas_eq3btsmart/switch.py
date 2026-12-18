@@ -4,6 +4,7 @@ import logging
 import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import format_mac
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import (
     EQ3BT_MAX_TEMP,
     EQ3BT_OFF_TEMP,
@@ -50,7 +51,7 @@ async def async_setup_entry(
     )
 
 
-class Base(SwitchEntity):
+class Base(EQ3Entity, SwitchEntity):
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
@@ -73,7 +74,6 @@ class Base(SwitchEntity):
 class AwaySwitch(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Away"
         self._attr_icon = "mdi:lock"
 
@@ -94,7 +94,6 @@ class AwaySwitch(Base):
 class BoostSwitch(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Boost"
         self._attr_icon = "mdi:speedometer"
 
@@ -110,9 +109,10 @@ class BoostSwitch(Base):
 
 
 class ConnectionSwitch(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat._conn.register_connection_callback(self.schedule_update_ha_state)
         self._attr_name = "Connection"
         self._attr_icon = "mdi:bluetooth"
         self._attr_assumed_state = True

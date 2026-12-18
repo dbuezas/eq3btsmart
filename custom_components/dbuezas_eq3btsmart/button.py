@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import format_mac
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import EQ3BT_MAX_TEMP, EQ3BT_MIN_TEMP, Thermostat
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.button import ButtonEntity
@@ -97,8 +98,10 @@ async def async_setup_entry(
     )
 
 
-class Base(ButtonEntity):
+class Base(EQ3Entity, ButtonEntity):
     """Representation of an eQ-3 Bluetooth Smart thermostat."""
+
+    _always_available = True
 
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
@@ -119,7 +122,6 @@ class Base(ButtonEntity):
 class FetchScheduleButton(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Fetch Schedule"
 
     async def async_press(self) -> None:

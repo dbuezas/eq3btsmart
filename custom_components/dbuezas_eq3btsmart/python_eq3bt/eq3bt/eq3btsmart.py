@@ -81,6 +81,11 @@ class Thermostat:
         self._presets = None
         self._device_data = None
         self._schedule = {}
+        self._broadcast = {}  # values that changed over BTHome after the last status
+        self.room_temperature: float | None = None
+        # None without BTHome sensors, as on stock firmware.
+        self.advertising: bool | None = None
+        self._last_read_ok = False
         self.default_away_hours: float = 30 * 24
         self.default_away_temp: float = 12
 
@@ -98,6 +103,49 @@ class Thermostat:
 
     def register_update_callback(self, on_update):
         self._on_update_callbacks.append(on_update)
+        return lambda: self._on_update_callbacks.remove(on_update)
+
+    def _notify(self):
+        for callback in self._on_update_callbacks:
+            callback()
+
+    def handle_broadcast(self, name: str, value):
+        """Take a value that changed in the BTHome broadcast."""
+        self.advertising = True
+        if name == "room":
+            self.room_temperature = value
+        elif name == "mode":
+            self._broadcast["manual"] = value == 1
+            self._broadcast["away"] = value == 2
+        elif name == "unlocked":
+            self._broadcast["locked"] = not value
+        elif name == "valve":
+            self._broadcast["valve"] = int(value)
+        else:
+            self._broadcast[name] = value
+        self._notify()
+
+    @property
+    def available(self) -> bool:
+        if self.advertising is None:
+            return self._last_read_ok
+        return self.advertising and self.target_temperature != -1
+
+    def handle_read_failed(self):
+        self._last_read_ok = False
+        self._notify()
+
+    def handle_unavailable(self):
+        """BTHome no longer hears the thermostat."""
+        if self.advertising:
+            self.advertising = False
+            self._notify()
+
+    def _latest(self, name, from_status):
+        """Return the broadcast value if it changed after the last status."""
+        if name in self._broadcast:
+            return self._broadcast[name]
+        return self._status and from_status(self._status)
 
     def shutdown(self):
         self._conn.shutdown()
@@ -131,6 +179,7 @@ class Thermostat:
             self._status = Status.parse(data)
             assert self._status
             self._presets = self._status.presets
+            self._broadcast = {}
             _LOGGER.debug("[%s] Parsed status: %s", self.name, self._status)
 
         elif data[0] == PROP_SCHEDULE_RETURN:
@@ -150,8 +199,8 @@ class Thermostat:
                 codecs.encode(data, "hex"),
             )
         if updated:
-            for callback in self._on_update_callbacks:
-                callback()
+            self._last_read_ok = True
+            self._notify()
 
     async def async_query_id(self):
         """Query device identification information, e.g. the serial number."""
@@ -211,13 +260,13 @@ class Thermostat:
 
         parsed = self.parse_schedule(data)
         self._schedule[parsed.day] = parsed
-        for callback in self._on_update_callbacks:
-            callback()
+        self._notify()
 
     @property
     def target_temperature(self):
         """Return the temperature we try to reach."""
-        return self._status.target_temp if self._status else -1
+        target = self._latest("target", lambda status: status.target_temp)
+        return -1 if target is None else target
 
     async def async_set_target_temperature(self, temperature):
         """Set new target temperature."""
@@ -234,13 +283,14 @@ class Thermostat:
     @property
     def mode(self):
         """Return the current operation mode"""
-        if self._status == None:
+        manual = self._latest("manual", lambda status: status.mode.MANUAL)
+        if manual is None:
             return Mode.Unknown
         if self.target_temperature == EQ3BT_OFF_TEMP:
             return Mode.Off
         if self.target_temperature == EQ3BT_ON_TEMP:
             return Mode.On
-        if self._status.mode.MANUAL:
+        if manual:
             return Mode.Manual
         return Mode.Auto
 
@@ -263,11 +313,12 @@ class Thermostat:
     @property
     def away(self) -> bool | None:
         """Returns True if the thermostat is in boost mode."""
-        return self._status and self._status.mode.AWAY  # type: ignore
+        return self._latest("away", lambda status: status.mode.AWAY)
 
     @property
     def away_end(self) -> datetime | None:
-        return self._status and self._status.away  # type: ignore
+        # Not broadcast: known only if the status was read while away.
+        return self._status.away if self._status and self._status.mode.AWAY else None
 
     async def async_set_away_until(self, away_end: datetime, temperature: float):
         """Sets away mode with default temperature."""
@@ -303,7 +354,7 @@ class Thermostat:
     @property
     def boost(self) -> bool | None:
         """Returns True if the thermostat is in boost mode."""
-        return self._status and self._status.mode.BOOST  # type: ignore
+        return self._latest("boost", lambda status: status.mode.BOOST)
 
     async def async_set_boost(self, boost):
         """Sets boost mode."""
@@ -314,13 +365,13 @@ class Thermostat:
     @property
     def valve_state(self) -> int | None:
         """Returns the valve state. Probably reported as percent open."""
-        return self._status and self._status.valve  # type: ignore
+        return self._latest("valve", lambda status: status.valve)
 
     @property
     def window_open(self) -> bool | None:
         """Returns True if the thermostat reports a open window
         (detected by sudden drop of temperature)"""
-        return self._status and self._status.mode.WINDOW  # type: ignore
+        return self._latest("window_open", lambda status: status.mode.WINDOW)
 
     async def async_window_open_config(self, temperature, duration):
         """Configures the window open behavior. The duration is specified in
@@ -361,7 +412,7 @@ class Thermostat:
     @property
     def locked(self) -> bool | None:
         """Returns True if the thermostat is locked."""
-        return self._status and self._status.mode.LOCKED  # type: ignore
+        return self._latest("locked", lambda status: status.mode.LOCKED)
 
     async def async_set_locked(self, lock):
         """Locks or unlocks the thermostat."""
@@ -372,7 +423,7 @@ class Thermostat:
     @property
     def low_battery(self) -> bool | None:
         """Returns True if the thermostat reports a low battery."""
-        return self._status and self._status.mode.LOW_BATTERY  # type: ignore
+        return self._latest("low_battery", lambda status: status.mode.LOW_BATTERY)
 
     async def async_temperature_presets(self, comfort, eco):
         """Set the thermostats preset temperatures comfort (sun) and
@@ -435,7 +486,7 @@ class Thermostat:
     @property
     def firmware_version(self) -> str | None:
         """Return the firmware version."""
-        return self._device_data and self._device_data.version  # type: ignore
+        return str(self._device_data.version) if self._device_data else None
 
     @property
     def device_serial(self) -> str | None:

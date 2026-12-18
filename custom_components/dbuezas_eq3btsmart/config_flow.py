@@ -179,6 +179,10 @@ class OptionsFlowHandler(OptionsFlow):
                                         "label": "external entity",
                                         "value": CurrentTemperatureSelector.ENTITY,
                                     },
+                                    {
+                                        "label": "room temperature from BTHome (firmware 2.0x)",
+                                        "value": CurrentTemperatureSelector.ROOM,
+                                    },
                                 ],
                             }
                         }
