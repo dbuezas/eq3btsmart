@@ -236,7 +236,6 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         temperature = min(temperature, self.max_temp)
         temperature = max(temperature, self.min_temp)
 
-        previous_temperature = self._target_temperature_to_set
         self._is_setting_temperature = True
         self._target_temperature_to_set = temperature
         # show current temp now
@@ -245,8 +244,10 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         try:
             await self.async_set_temperature_now()
         except Exception:
-            # Not left pending for the next poll, which could undo a change made on the thermostat.
-            self._target_temperature_to_set = previous_temperature
+            # Not left pending for the next poll, which could undo a change made on the thermostat:
+            # show what the thermostat reports. This also drops an earlier failed "off", which this
+            # newer request replaced.
+            self._target_temperature_to_set = self._thermostat.target_temperature
             self._is_setting_temperature = False
             self.async_schedule_update_ha_state()
             raise

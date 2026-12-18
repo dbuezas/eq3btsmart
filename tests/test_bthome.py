@@ -338,3 +338,15 @@ async def test_an_unknown_mode_is_not_off(hass, valve):
     await broadcast(hass, flags(mode=0))
     assert hass.states.get(CLIMATE).state == "auto"
 
+
+async def test_failed_temperature_after_a_failed_off_shows_the_reported_target(hass, valve):
+    await fail_off(hass, valve)
+    with pytest.raises(Exception, match="Device not found"):
+        await call(hass, "set_temperature", temperature=23)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 20
+    # The off was replaced by the newer request: it is not retried.
+    valve.reachable = True
+    commands = len(valve.commands)
+    await after_two_minutes(hass)
+    assert len(valve.commands) == commands
+    assert valve.target == 20
