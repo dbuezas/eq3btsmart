@@ -325,3 +325,14 @@ async def test_a_mac_typed_in_lower_case(hass, valve):
         result["flow_id"], {"name": "TRV", "mac": MAC.lower()}
     )
     assert result["data"]["mac"] == MAC
+
+
+async def test_an_unknown_mode_is_not_off(hass, valve):
+    # Target heard, mode not yet, and no read: unknown is not "off".
+    await setup(hass, "bthome")
+    await broadcast(hass, numbers(11, 20, 50))
+    valve.reachable = False
+    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={"scan_interval": 1440})
+    assert hass.states.get(CLIMATE).state == "unknown"
+    await broadcast(hass, flags(mode=0))
+    assert hass.states.get(CLIMATE).state == "auto"

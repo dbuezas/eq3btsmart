@@ -258,7 +258,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     @property
     def hvac_mode(self):
         """Return the current operation mode."""
-        if self._thermostat.mode == None:
+        if self._thermostat.mode == Mode.Unknown:
             return None
 
         return EQ_TO_HA_HVAC[self._thermostat.mode]

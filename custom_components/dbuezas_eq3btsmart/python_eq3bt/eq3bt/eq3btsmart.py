@@ -49,7 +49,7 @@ EQ3BT_MAX_OFFSET = 3.5
 class Mode(IntEnum):
     """Thermostat modes."""
 
-    Unknown = 0
+    Unknown = -1
     Off = 0
     On = 1
     Auto = 2
