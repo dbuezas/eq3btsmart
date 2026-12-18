@@ -1,6 +1,6 @@
 """Run from the repository root: pip install -r requirements_test.txt, then pytest."""
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
@@ -35,6 +35,8 @@ class Valve:
 
     target = 20.0
     reachable = True
+    mode = 0x21  # manual, locked
+    away = bytes(4)  # day, year - 2000, half hours, month: read only with the away flag (0x02)
 
     def __init__(self):
         self.commands = []
@@ -48,7 +50,7 @@ class Valve:
             return
         if value[0] == 0x41 or (value[0] == 0x40 and value[1] & 0x40):
             self.target = (value[1] & 0x3F) / 2
-        status = [2, 1, 0x21, 50, 4, int(self.target * 2), 0, 0, 0, 0, 24, 3, 42, 34, 7]
+        status = [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
         connection._callback(bytearray(status))
 
 
@@ -246,3 +248,105 @@ async def test_signal_strength_from_the_last_advertisement(hass, valve):
     await broadcast(hass, numbers(12, 20, 50), rssi=-71)
     await after_two_minutes(hass)
     assert hass.states.get("sensor.trv_signal_strength").state == "-71"
+
+
+async def test_failed_temperature_raises_and_is_not_retried(hass, valve):
+    # Stock firmware: the next read is the next poll, which must not send the old target back.
+    await setup_trv(hass, bthome=False)
+    climate = hass.data["climate"].get_entity(CLIMATE)
+    await climate.async_scan()
+    valve.reachable = False
+    with pytest.raises(Exception, match="Device not found"):
+        await call(hass, "set_temperature", temperature=23)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 20
+    valve.reachable, valve.target = True, 22  # changed on the wheel meanwhile
+    await climate.async_scan()
+    await hass.async_block_till_done()
+    assert valve.target == 22
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+
+
+def schedule_frame(day, *pairs):
+    """`10 <day> <temp×2, minutes÷10> × 7`, as PROTOCOL.md writes it."""
+    return bytes([0x10, day] + [b for temp, until in pairs for b in (int(temp * 2), until // 10)])
+
+
+async def set_schedule(hass, **data):
+    await hass.services.async_call(
+        DOMAIN, "set_schedule", {"entity_id": "button.trv_fetch_schedule", "days": ["mon"], **data},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+
+async def test_schedule_fills_the_day_with_its_last_period(hass, valve):
+    await setup_trv(hass)
+    await set_schedule(
+        hass, target_temp_0=17, next_change_at_0="06:00", target_temp_1=21, next_change_at_1="09:00",
+        target_temp_2=18,
+    )
+    assert valve.commands[-1] == schedule_frame(2, (17, 360), (21, 540), *[(18, 1440)] * 5)
+
+
+async def test_schedule_with_all_six_switch_points(hass, valve):
+    await setup_trv(hass)
+    times = ["06:00", "09:00", "12:00", "17:00", "23:30", "23:50"]
+    data = {f"next_change_at_{i}": t for i, t in enumerate(times)}
+    data.update({f"target_temp_{i}": 15 + i for i in range(7)})
+    await set_schedule(hass, **data)
+    assert valve.commands[-1] == schedule_frame(
+        2, (15, 360), (16, 540), (17, 720), (18, 1020), (19, 1410), (20, 1430), (21, 1440)
+    )
+
+
+async def test_schedule_for_all_entities_skips_the_fetch_button(hass, valve):
+    # A call aimed at a device already skips "Fetch", a diagnostic entity; "all" does not.
+    await setup_trv(hass, conf_debug_mode=True)
+    assert hass.states.get("button.trv_fetch")
+    await hass.services.async_call(
+        DOMAIN, "set_schedule", {"entity_id": "all", "days": ["mon"], "target_temp_0": 17},
+        blocking=True,
+    )
+    assert valve.commands[-1] == schedule_frame(2, *[(17, 1440)] * 7)
+
+
+async def test_away_until_has_the_time_too(hass, valve):
+    await setup_trv(hass, bthome=False)
+    valve.mode, valve.away = 0x22, bytes([24, 26, 2 * 18 + 1, 12])  # 2026-12-24 18:30
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    expected = datetime(2026, 12, 24, 18, 30).astimezone()
+    assert hass.states.get("sensor.trv_away_until").state == expected.astimezone(UTC).isoformat()
+
+
+async def test_a_mac_typed_in_lower_case(hass, valve):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "TRV", "mac": MAC.lower()}
+    )
+    assert result["data"]["mac"] == MAC
+
+
+async def test_an_unknown_mode_is_not_off(hass, valve):
+    # Target heard, mode not yet, and no read: unknown is not "off".
+    await setup(hass, "bthome")
+    await broadcast(hass, numbers(11, 20, 50))
+    valve.reachable = False
+    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={"scan_interval": 1440})
+    assert hass.states.get(CLIMATE).state == "unknown"
+    assert hass.states.get(CLIMATE).attributes.get("hvac_action") is None
+    await broadcast(hass, flags(mode=0))
+    assert hass.states.get(CLIMATE).state == "auto"
+
+
+async def test_failed_temperature_after_a_failed_off_shows_the_reported_target(hass, valve):
+    await fail_off(hass, valve)
+    with pytest.raises(Exception, match="Device not found"):
+        await call(hass, "set_temperature", temperature=23)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 20
+    # The off was replaced by the newer request: it is not retried.
+    valve.reachable = True
+    commands = len(valve.commands)
+    await after_two_minutes(hass)
+    assert len(valve.commands) == commands
+    assert valve.target == 20

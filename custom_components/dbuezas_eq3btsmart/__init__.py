@@ -8,9 +8,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from . import config_flow
 from .bthome import async_follow_bthome
-from .python_eq3bt import eq3bt as eq3  # pylint: disable=import-error
 from .const import (
     CONF_ADAPTER,
     DEFAULT_ADAPTER,

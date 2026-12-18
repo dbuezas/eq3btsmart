@@ -16,7 +16,7 @@ from enum import IntEnum
 from construct import Byte
 
 from homeassistant.core import HomeAssistant
-from .structures import AwayDataAdapter, DeviceId, ModeFlags, Schedule, Status
+from .structures import AwayDataAdapter, DeviceId, Schedule, Status
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ EQ3BT_MAX_OFFSET = 3.5
 class Mode(IntEnum):
     """Thermostat modes."""
 
-    Unknown = 0
+    Unknown = -1
     Off = 0
     On = 1
     Auto = 2
@@ -87,7 +87,7 @@ class Thermostat:
         self.advertising: bool | None = None
         self._last_read_ok = False
         self.default_away_hours: float = 30 * 24
-        self.default_away_temp: float = 12
+        self.default_away_temp: float = EQ3BT_AWAY_TEMP
 
         from .bleakconnection import BleakConnection
 
@@ -383,7 +383,7 @@ class Thermostat:
             duration,
         )
         self._verify_temperature(temperature)
-        if duration.seconds < 0 and duration.seconds > 3600:
+        if not 0 <= duration.total_seconds() <= 3600:
             raise ValueError
 
         value = struct.pack(

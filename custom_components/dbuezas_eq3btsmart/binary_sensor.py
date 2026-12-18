@@ -7,7 +7,6 @@ from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from datetime import time
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant

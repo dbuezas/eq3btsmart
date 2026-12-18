@@ -6,7 +6,6 @@ import asyncio
 import logging
 from datetime import timedelta
 
-import voluptuous as vol
 from homeassistant.components.climate import ClimateEntity, HVACMode
 from homeassistant.components.climate.const import (
     ATTR_HVAC_MODE,
@@ -17,13 +16,11 @@ from homeassistant.components.climate.const import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
-    CONF_MAC,
     CONF_SCAN_INTERVAL,
     PRECISION_TENTHS,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityPlatformState
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -53,7 +50,6 @@ from .python_eq3bt.eq3bt.eq3btsmart import (
 
 _LOGGER = logging.getLogger(__name__)
 OFF_RETRY = timedelta(minutes=2)
-DEVICE_SCHEMA = vol.Schema({vol.Required(CONF_MAC): cv.string})
 
 
 async def async_setup_entry(
@@ -126,7 +122,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         self._attr_should_poll = False
 
         _LOGGER.debug(
-            "[%s] created climate entity %s, %s, %s",
+            "[%s] created climate entity, external temperature sensor: %s",
             self.name,
             conf_external_temp_sensor,
         )
@@ -175,6 +171,8 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     @property
     def hvac_action(self) -> str | None:
         """Return the current running hvac operation."""
+        if self._thermostat.mode == Mode.Unknown or self._thermostat.valve_state is None:
+            return None
         if self._thermostat.mode == Mode.Off:
             return HVACAction.OFF
         if self._thermostat.valve_state == 0:
@@ -238,7 +236,6 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         temperature = min(temperature, self.max_temp)
         temperature = max(temperature, self.min_temp)
 
-        previous_temperature = self._target_temperature_to_set
         self._is_setting_temperature = True
         self._target_temperature_to_set = temperature
         # show current temp now
@@ -246,10 +243,14 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
 
         try:
             await self.async_set_temperature_now()
-        except Exception as ex:
-            _LOGGER.error(f"[{self._thermostat.name}] Failed setting temperature: {ex}")
-            self._target_temperature_to_set = previous_temperature
+        except Exception:
+            # Not left pending for the next poll, which could undo a change made on the thermostat:
+            # show what the thermostat reports. This also drops an earlier failed "off", which this
+            # newer request replaced.
+            self._target_temperature_to_set = self._thermostat.target_temperature
+            self._is_setting_temperature = False
             self.async_schedule_update_ha_state()
+            raise
 
     async def async_set_temperature_now(self):
         await self._thermostat.async_set_target_temperature(
@@ -260,7 +261,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     @property
     def hvac_mode(self):
         """Return the current operation mode."""
-        if self._thermostat.mode == None:
+        if self._thermostat.mode == Mode.Unknown:
             return None
 
         return EQ_TO_HA_HVAC[self._thermostat.mode]

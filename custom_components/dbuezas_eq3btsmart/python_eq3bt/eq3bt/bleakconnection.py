@@ -5,7 +5,6 @@ asyncio functions to synchronous architecture of python-eq3bt.
 """
 import asyncio
 import logging
-import asyncio
 
 from bleak import BleakClient
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -13,10 +12,10 @@ from bleak_retry_connector import NO_RSSI_VALUE, establish_connection
 from bleak_retry_connector import clear_cache as clear_bluez_cache
 from ...const import Adapter
 from homeassistant.components import bluetooth
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 
 from . import BackendException
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from bleak.backends.device import BLEDevice
 

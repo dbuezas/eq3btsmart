@@ -1,5 +1,3 @@
-import datetime
-
 from .python_eq3bt.eq3bt.structures import (
     HOUR_24_PLACEHOLDER,
 )
@@ -8,7 +6,6 @@ import logging
 
 import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import format_mac
 from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import EQ3BT_MAX_TEMP, EQ3BT_MIN_TEMP, Thermostat
@@ -68,6 +65,9 @@ SCHEDULE_SCHEMA = {
     vol.Optional("target_temp_6"): EQ3_TEMPERATURE,
 }
 
+# Only the schedule button takes set_schedule: a call aimed at the device skips the other buttons.
+SCHEDULE_FEATURE = 1
+
 SET_SCHEDULE_SCHEMA = vol.All(
     cv.make_entity_service_schema(SCHEDULE_SCHEMA),
     times_and_temps_schema,
@@ -95,6 +95,7 @@ async def async_setup_entry(
         "set_schedule",
         SET_SCHEDULE_SCHEMA,  # type: ignore
         "set_schedule",
+        required_features=[SCHEDULE_FEATURE],
     )
 
 
@@ -120,6 +121,8 @@ class Base(EQ3Entity, ButtonEntity):
 
 
 class FetchScheduleButton(Base):
+    _attr_supported_features = SCHEDULE_FEATURE
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Fetch Schedule"
@@ -131,27 +134,31 @@ class FetchScheduleButton(Base):
         for x in range(0, 7):
             await self._thermostat.async_query_schedule(x)
         _LOGGER.debug(
-            "[%s] schedule (day %s): %s",
+            "[%s] schedule: %s",
             self._thermostat.name,
             self._thermostat.schedule,
         )
 
     async def set_schedule(self, **kwargs) -> None:
         _LOGGER.debug("[%s] set_schedule (day %s)", self._thermostat.name, kwargs)
+        # The schema checked that the switch points are consecutive and in order. A day is always
+        # seven slots: the switch points, then the last period, which runs to 24:00 and is
+        # repeated to fill the slots that are left (PROTOCOL.md, "The weekly schedule").
+        hours = []
+        while f"next_change_at_{len(hours)}" in kwargs:
+            i = len(hours)
+            hours.append(
+                {
+                    "target_temp": kwargs[f"target_temp_{i}"],
+                    "next_change_at": kwargs[f"next_change_at_{i}"],
+                }
+            )
+        last = {
+            "target_temp": kwargs[f"target_temp_{len(hours)}"],
+            "next_change_at": HOUR_24_PLACEHOLDER,
+        }
+        hours += [last] * (7 - len(hours))
         for day in kwargs["days"]:
-            times = [
-                kwargs.get(f"next_change_at_{i}", datetime.time(0, 0)) for i in range(6)
-            ]
-            times[times.index(datetime.time(0, 0))] = HOUR_24_PLACEHOLDER
-            temps = [kwargs.get(f"target_temp_{i}", 0) for i in range(7)]
-            hours = []
-            for i in range(0, 6):
-                hours.append(
-                    {
-                        "target_temp": temps[i],
-                        "next_change_at": times[i],
-                    }
-                )
             await self._thermostat.async_set_schedule(day=day, hours=hours)
 
     @property
