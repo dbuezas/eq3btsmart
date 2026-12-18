@@ -99,6 +99,9 @@ class Thermostat:
             callback=self.handle_notification,
         )
 
+    async def async_wait_until_seen(self, timeout: float) -> None:
+        await self._conn.async_wait_until_seen(timeout)
+
     def register_update_callback(self, on_update):
         self._on_update_callbacks.append(on_update)
         return lambda: self._on_update_callbacks.remove(on_update)

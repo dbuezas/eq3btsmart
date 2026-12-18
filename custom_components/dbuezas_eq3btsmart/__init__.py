@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from .bthome import async_follow_bthome
 from .const import (
     CONF_ADAPTER,
+    CONF_EXTERNAL_TEMP_SENSOR,
     DEFAULT_ADAPTER,
     DOMAIN,
 )
@@ -26,6 +27,13 @@ PLATFORMS = [
 ]
 
 _LOGGER = logging.getLogger(__name__)
+
+REMOVED_OPTIONS = (
+    "scan_interval",
+    "conf_current_temp_selector",
+    "conf_target_temp_selector",
+    "conf_stay_connected",
+)
 
 # based on https://github.com/home-assistant/example-custom-config/tree/master/custom_components/detailed_hello_world_push
 
@@ -51,6 +59,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_follow_bthome(hass, entry, thermostat)
 
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Drop the options of versions before 7."""
+    if entry.version > 1:
+        return False  # from a newer version
+    if entry.minor_version < 2:
+        options = {k: v for k, v in entry.options.items() if k not in REMOVED_OPTIONS}
+        # The external sensor used to apply only with this choice; now it applies whenever it is set.
+        if entry.options.get("conf_current_temp_selector") != "ENTITY":
+            options.pop(CONF_EXTERNAL_TEMP_SENSOR, None)
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
     return True
 
 

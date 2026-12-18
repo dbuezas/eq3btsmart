@@ -27,6 +27,7 @@ class EQ3ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Config flow for EQ3 One"""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self):
         """Initialize the EQ3One flow."""

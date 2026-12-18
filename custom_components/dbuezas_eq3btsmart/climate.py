@@ -105,7 +105,9 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         # Not awaited by Home Assistant's start, which an unreachable thermostat would hold up.
-        self.hass.async_create_background_task(self._async_scan_loop(), f"{DOMAIN} scan {self.entity_id}")
+        self.platform.config_entry.async_create_background_task(
+            self.hass, self._async_first_scan(), f"{DOMAIN} first scan {self.entity_id}"
+        )
         # Follow the external sensor live, not only when the thermostat itself changes.
         if self._conf_external_temp_sensor:
             self.async_on_remove(
@@ -122,6 +124,10 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     async def async_will_remove_from_hass(self) -> None:
         if self._cancel_timer:
             self._cancel_timer()
+
+    async def _async_first_scan(self):
+        await self._thermostat.async_wait_until_seen(SCAN_INTERVAL.total_seconds())
+        await self._async_scan_loop()
 
     async def _async_scan_loop(self, now=None):
         await self.async_scan()
@@ -199,12 +205,15 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         try:
             await self._thermostat.async_set_target_temperature(temperature)
         except Exception:
-            self._drop_pending()
+            self._drop_pending(temperature)
             raise
-        self._is_setting_temperature = False
+        if self._target_temperature_to_set == temperature:  # not replaced by a newer request
+            self._is_setting_temperature = False
 
-    def _drop_pending(self) -> None:
+    def _drop_pending(self, asked) -> None:
         """After a failed command: show what the thermostat reports. Nothing is retried."""
+        if self._target_temperature_to_set != asked:
+            return  # a newer request replaced it
         self._target_temperature_to_set = self._thermostat.target_temperature
         self._is_setting_temperature = False
         self.async_schedule_update_ha_state()
@@ -226,11 +235,12 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
             self._target_temperature_to_set = self._thermostat.target_temperature
             self._is_setting_temperature = False
         self.async_schedule_update_ha_state()
+        asked = self._target_temperature_to_set
 
         try:
             await self._thermostat.async_set_mode(HA_TO_EQ_HVAC[hvac_mode])
         except Exception:
-            self._drop_pending()
+            self._drop_pending(asked)
             raise
 
     @property

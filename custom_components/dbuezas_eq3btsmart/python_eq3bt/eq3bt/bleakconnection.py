@@ -4,6 +4,7 @@ This creates a new event loop that is used to integrate bleak's
 asyncio functions to synchronous architecture of python-eq3bt.
 """
 import asyncio
+import contextlib
 import logging
 
 from bleak import BleakClient
@@ -95,12 +96,14 @@ class BleakConnection:
 
     def _arm_idle(self):
         self._cancel_idle()
-        self._idle_handle = self._hass.loop.call_later(
-            IDLE_DISCONNECT, lambda: self._hass.async_create_task(self._async_idle_disconnect())
+        self._idle_handle = handle = self._hass.loop.call_later(
+            IDLE_DISCONNECT, lambda: self._hass.async_create_task(self._async_idle_disconnect(handle))
         )
 
-    async def _async_idle_disconnect(self):
+    async def _async_idle_disconnect(self, handle):
         async with self._lock:  # never in the middle of a request
+            if self._idle_handle is not handle:
+                return  # a request came while this waited for the lock, and armed a new timer
             self._idle_handle = None
             if self._conn is not None and self._conn.is_connected:
                 _LOGGER.debug("[%s] idle %s s, disconnecting", self._name, IDLE_DISCONNECT)
@@ -121,6 +124,19 @@ class BleakConnection:
                 await conn.disconnect()
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("[%s] disconnect failed, client dropped anyway: %s", self._name, err)
+
+    async def async_wait_until_seen(self, timeout: float) -> None:
+        """Wait for Home Assistant to see the thermostat, as just after a restart: not a retry."""
+        if bluetooth.async_ble_device_from_address(self._hass, self._mac, connectable=True):
+            return
+        with contextlib.suppress(TimeoutError):
+            await bluetooth.async_process_advertisements(
+                self._hass,
+                lambda service_info: True,
+                {"address": self._mac, "connectable": True},
+                bluetooth.BluetoothScanningMode.PASSIVE,
+                timeout,
+            )
 
     async def throw_if_terminating(self):
         if self._terminate_event.is_set():

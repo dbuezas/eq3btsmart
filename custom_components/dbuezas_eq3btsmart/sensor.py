@@ -9,7 +9,7 @@ from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_DEBUG_MODE, DOMAIN
+from .const import CONF_DEBUG_MODE, DOMAIN, SCAN_INTERVAL
 from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
@@ -126,9 +126,12 @@ class FirmwareVersionSensor(Base):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self.hass.async_create_background_task(self.fetch_serial(), f"{DOMAIN} serial {self.entity_id}")
+        self.platform.config_entry.async_create_background_task(
+            self.hass, self.fetch_serial(), f"{DOMAIN} serial {self.entity_id}"
+        )
 
     async def fetch_serial(self):
+        await self._thermostat.async_wait_until_seen(SCAN_INTERVAL.total_seconds())
         try:
             await self._thermostat.async_query_id()
         except Exception as e:
