@@ -40,6 +40,8 @@ CONF_DEBUG_MODE = "conf_debug_mode"
 
 # The state comes from the BTHome broadcast; a read is a fallback, and each costs battery.
 SCAN_INTERVAL = timedelta(days=1)
+# Without BTHome (stock firmware) a read is the only way to see a change made on the thermostat.
+SCAN_INTERVAL_WITHOUT_BTHOME = timedelta(minutes=10)
 
 
 class Adapter(str, Enum):

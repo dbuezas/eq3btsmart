@@ -143,7 +143,7 @@ async def test_follows_bthome_without_connecting(hass, valve):
     assert hass.states.get("lock.trv_locked").state == "unlocked"
     await broadcast(hass, flags(mode=2))
     assert hass.states.get("switch.trv_away").state == "on"
-    assert len(valve.commands) == commands
+    assert len(valve.commands) == commands, [c.hex() for c in valve.commands]
 
 
 async def test_command_is_not_undone_by_an_old_broadcast(hass, valve):
@@ -231,7 +231,7 @@ async def test_disabled_and_renamed_bthome_sensors(hass, valve):
     assert issue not in ir.async_get(hass).issues
     await broadcast(hass, numbers(12, 19, 50))
     assert hass.states.get(CLIMATE).attributes["temperature"] == 19
-    assert len(valve.commands) == commands
+    assert len(valve.commands) == commands, [c.hex() for c in valve.commands]
 
 
 async def test_bthome_set_up_later(hass, valve):
@@ -368,7 +368,7 @@ async def test_failed_temperature_after_a_failed_off_shows_the_reported_target(h
     valve.reachable = True
     commands = len(valve.commands)
     await after_two_minutes(hass)
-    assert len(valve.commands) == commands
+    assert len(valve.commands) == commands, [c.hex() for c in valve.commands]
     assert valve.target == 20
 
 
@@ -534,3 +534,28 @@ async def test_old_options_are_dropped(hass, valve, choice, sensor_kept):
     assert entry.minor_version == 2
     kept = {"conf_adapter": "AUTO"} | ({"conf_external_temp_sensor": "sensor.room"} if sensor_kept else {})
     assert dict(entry.options) == kept
+
+
+async def test_without_bthome_it_is_read_every_ten_minutes(hass, valve):
+    await setup_trv(hass, bthome=False)
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] == 20  # the target, as in core
+    valve.target = 22  # changed on the thermostat
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+
+
+async def test_with_bthome_it_is_read_once_a_day(hass, valve):
+    await setup_trv(hass)
+    # The first read can end before the first broadcast reaches the thermostat object: one more read
+    # in 10 minutes, then once a day.
+    await broadcast(hass, flags())
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    commands = len(valve.commands)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=23))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(valve.commands) == commands
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(days=1, minutes=11))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [c[0] for c in valve.commands[commands:]] == [0x03]

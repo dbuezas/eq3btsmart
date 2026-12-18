@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
     EQ_TO_HA_HVAC,
     SCAN_INTERVAL,
+    SCAN_INTERVAL_WITHOUT_BTHOME,
     HA_TO_EQ_HVAC,
     Preset,
 )
@@ -132,9 +133,8 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     async def _async_scan_loop(self, now=None):
         await self.async_scan()
         if self._platform_state != EntityPlatformState.REMOVED:
-            self._cancel_timer = async_call_later(
-                self.hass, SCAN_INTERVAL, self._async_scan_loop
-            )
+            interval = SCAN_INTERVAL if self._thermostat.advertising is not None else SCAN_INTERVAL_WITHOUT_BTHOME
+            self._cancel_timer = async_call_later(self.hass, interval, self._async_scan_loop)
 
     @callback
     def _on_updated(self):
@@ -158,8 +158,14 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
 
     @property
     def current_temperature(self):
-        """The external sensor's temperature if one is set, else the thermostat's own."""
+        """The external sensor's temperature if one is set, else the thermostat's own.
+
+        Without BTHome (stock firmware) the thermostat has no room temperature to give: like Home
+        Assistant's own eq3btsmart, show the target it reports.
+        """
         if not self._conf_external_temp_sensor:
+            if self._thermostat.advertising is None:
+                return self._thermostat.target_temperature
             return self._thermostat.room_temperature
         state = self.hass.states.get(self._conf_external_temp_sensor)
         try:
