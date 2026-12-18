@@ -211,6 +211,7 @@ async def test_bthome_set_up_later(hass, valve):
     await broadcast(hass, numbers(12, 19, 50), flags(boost=1))
     assert hass.states.get(CLIMATE).attributes["temperature"] == 19
     assert hass.states.get("switch.trv_boost").state == "on"
+    assert hass.states.get("sensor.trv_valve").state == "50"
 
 
 async def test_disabled_entities_of_the_thermostat(hass, valve, caplog):

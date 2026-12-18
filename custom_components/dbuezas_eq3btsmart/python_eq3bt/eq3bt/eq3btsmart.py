@@ -119,6 +119,8 @@ class Thermostat:
             self._broadcast["away"] = value == 2
         elif name == "unlocked":
             self._broadcast["locked"] = not value
+        elif name == "valve":
+            self._broadcast["valve"] = int(value)
         else:
             self._broadcast[name] = value
         self._notify()
