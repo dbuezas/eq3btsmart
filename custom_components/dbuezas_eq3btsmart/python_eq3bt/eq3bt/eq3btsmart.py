@@ -115,9 +115,8 @@ class Thermostat:
         if name == "room":
             self.room_temperature = value
         elif name == "mode":
-            # The firmware sends the status mode byte & 3: the MANUAL and AWAY flags, as bits.
-            self._broadcast["manual"] = bool(int(value) & 0x01)
-            self._broadcast["away"] = bool(int(value) & 0x02)
+            self._broadcast["manual"] = value == 1
+            self._broadcast["away"] = value == 2
         elif name == "unlocked":
             self._broadcast["locked"] = not value
         elif name == "valve":

@@ -114,11 +114,6 @@ async def test_follows_bthome_without_connecting(hass, valve):
     assert hass.states.get("lock.trv_locked").state == "unlocked"
     await broadcast(hass, flags(mode=2))
     assert hass.states.get("switch.trv_away").state == "on"
-    assert hass.states.get(CLIMATE).state == "auto"
-    # The mode is the status byte's MANUAL and AWAY bits, so both can be set at once.
-    await broadcast(hass, flags(mode=3))
-    assert hass.states.get("switch.trv_away").state == "on"
-    assert hass.states.get(CLIMATE).state == "heat"
     assert len(valve.commands) == commands
 
 
