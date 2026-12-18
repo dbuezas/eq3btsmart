@@ -13,11 +13,9 @@ from homeassistant.helpers.selector import selector
 from .const import (
     CONF_ADAPTER,
     CONF_EXTERNAL_TEMP_SENSOR,
-    CONF_STAY_CONNECTED,
     CONF_DEBUG_MODE,
     Adapter,
     DEFAULT_ADAPTER,
-    DEFAULT_STAY_CONNECTED,
     DOMAIN,
 )
 import logging
@@ -179,14 +177,6 @@ class OptionsFlowHandler(OptionsFlow):
                             }
                         }
                     ),
-                    vol.Required(
-                        CONF_STAY_CONNECTED,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_STAY_CONNECTED, DEFAULT_STAY_CONNECTED
-                            )
-                        },
-                    ): cv.boolean,
                     vol.Required(
                         CONF_DEBUG_MODE,
                         description={

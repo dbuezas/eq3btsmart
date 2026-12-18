@@ -28,11 +28,10 @@
     "step": {
       "init": {
         "title": "EQ-3 Options",
-        "description": "Disabling persistent connections may save battery. Set the bluetooth adapter to 'local' avoid using BTProxy, or pick manually if you have multiple available and want to distribute connection across them.",
+        "description": "Set the bluetooth adapter to 'local' avoid using BTProxy, or pick manually if you have multiple available and want to distribute connection across them.",
         "data": {
           "conf_external_temp_sensor": "External temperature sensor, shown instead of the thermostat's own",
           "conf_adapter": "Bluetooth adapter",
-          "conf_stay_connected": "Keep bluetooth connection open",
           "conf_debug_mode": "Debug mode. Adds extra entities for debugging."
         }
       }

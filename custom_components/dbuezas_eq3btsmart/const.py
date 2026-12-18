@@ -36,7 +36,6 @@ class Preset(str, Enum):
 
 CONF_ADAPTER = "conf_adapter"
 CONF_EXTERNAL_TEMP_SENSOR = "conf_external_temp_sensor"
-CONF_STAY_CONNECTED = "conf_stay_connected"
 CONF_DEBUG_MODE = "conf_debug_mode"
 
 # The state comes from the BTHome broadcast; a read is a fallback, and each costs battery.
@@ -49,4 +48,3 @@ class Adapter(str, Enum):
 
 
 DEFAULT_ADAPTER = Adapter.AUTO
-DEFAULT_STAY_CONNECTED = True

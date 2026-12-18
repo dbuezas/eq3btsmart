@@ -12,8 +12,6 @@ from .bthome import async_follow_bthome
 from .const import (
     CONF_ADAPTER,
     DEFAULT_ADAPTER,
-    CONF_STAY_CONNECTED,
-    DEFAULT_STAY_CONNECTED,
     DOMAIN,
 )
 
@@ -42,7 +40,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         mac=entry.data["mac"],
         name=entry.data["name"],
         adapter=entry.options.get(CONF_ADAPTER, DEFAULT_ADAPTER),
-        stay_connected=entry.options.get(CONF_STAY_CONNECTED, DEFAULT_STAY_CONNECTED),
         hass=hass,
     )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = thermostat

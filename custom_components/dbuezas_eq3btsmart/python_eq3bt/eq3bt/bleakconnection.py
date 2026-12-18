@@ -21,10 +21,10 @@ from bleak.backends.device import BLEDevice
 
 REQUEST_TIMEOUT = 5
 CONNECT_ATTEMPTS = 2
-# TEST (eq3-firmware-mod HA205): with "stay connected" off, keep the link this many seconds after the
-# last request, then disconnect -- so a burst of changes shares one connect, and an idle thermostat
-# holds no link (a held link halves the advert rate a scanner receives, FINDINGS.md).
-IDLE_DISCONNECT = 10
+# Keep the link this many seconds after the last request, then disconnect: a burst of changes (a
+# schedule, a few clicks on the target) shares one connect, and an idle thermostat holds no link
+# (a held link costs battery and halves the advert rate a scanner receives).
+IDLE_DISCONNECT = 5
 # TEST (eq3-firmware-mod HA194): a request refused with one of these right after a connect means the
 # client wrote a handle the thermostat no longer has -- the attribute table Home Assistant (and an
 # ESPHome proxy, in its flash) saved before the thermostat's firmware changed. The saved table is
@@ -49,7 +49,6 @@ class BleakConnection:
         mac: str,
         name: str,
         adapter: str,
-        stay_connected: bool,
         hass: HomeAssistant,
         callback,
     ):
@@ -57,7 +56,6 @@ class BleakConnection:
         self._mac = mac
         self._name = name
         self._adapter = adapter
-        self._stay_connected = stay_connected
         self._hass = hass
         self._callback = callback
         self._notify_event = asyncio.Event()
@@ -213,8 +211,8 @@ class BleakConnection:
             try:
                 await self._async_make_request_once(value)
             finally:
-                if not self._stay_connected and not self._terminate_event.is_set():
-                    self._arm_idle()  # TEST HA205: disconnect after IDLE_DISCONNECT s of quiet
+                if not self._terminate_event.is_set():
+                    self._arm_idle()
                 self._on_connection_event()
 
     async def _async_clear_gatt_cache(self):

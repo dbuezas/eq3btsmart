@@ -2,7 +2,7 @@
 import sys
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
 from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import BleakConnection
@@ -362,7 +362,7 @@ async def test_firmware_version_on_the_device(hass, valve, caplog):
 
 
 async def test_a_failed_request_is_tried_once(hass):
-    conn = BleakConnection(MAC, "TRV", "AUTO", stay_connected=True, hass=hass, callback=None)
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
     tries = []
 
     async def unreachable():
@@ -373,6 +373,7 @@ async def test_a_failed_request_is_tried_once(hass):
         with pytest.raises(Exception, match="Device not found"):
             await conn.async_make_request(bytes([0x03]))
     assert len(tries) == 1
+    conn.shutdown()
 
 
 async def test_a_chosen_adapter_also_connects_with_retries(hass):
@@ -386,7 +387,7 @@ async def test_a_chosen_adapter_also_connects_with_retries(hass):
         calls.append((client_class, device))
         raise Exception("no link")
 
-    conn = BleakConnection(MAC, "TRV", "/org/bluez/hci1", stay_connected=True, hass=hass, callback=None)
+    conn = BleakConnection(MAC, "TRV", "/org/bluez/hci1", hass=hass, callback=None)
     with (
         patch(f"{module}.bluetooth.async_scanner_devices_by_address", return_value=[seen]),
         patch(f"{module}.establish_connection", establish),
@@ -395,3 +396,22 @@ async def test_a_chosen_adapter_also_connects_with_retries(hass):
         await conn.async_get_connection()
     wrapped = sys.modules[module].BleakClient
     assert calls == [(wrapped.__bases__[0], device)]  # the plain client, not Home Assistant's
+
+
+async def test_the_link_closes_after_a_few_idle_seconds(hass):
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
+    link = type("Link", (), {"is_connected": True})()
+    link.disconnect = AsyncMock(side_effect=lambda: setattr(link, "is_connected", False))
+
+    async def connect():
+        conn._conn = link
+        return link
+
+    with patch.object(conn, "async_get_connection", connect):
+        await conn.async_make_request("ONLY CONNECT")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=4))
+    await hass.async_block_till_done()
+    assert link.is_connected
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert not link.is_connected

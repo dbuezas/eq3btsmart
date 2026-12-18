@@ -71,7 +71,6 @@ class Thermostat:
         mac: str,
         name: str,
         adapter: str,
-        stay_connected: bool,
         hass: HomeAssistant,
     ):
         """Initialize the thermostat."""
@@ -96,7 +95,6 @@ class Thermostat:
             mac=mac,
             name=name,
             adapter=adapter,
-            stay_connected=stay_connected,
             hass=hass,
             callback=self.handle_notification,
         )
