@@ -55,6 +55,7 @@ class CurrentTemperatureSelector(str, Enum):
     DEVICE = "DEVICE"
     VALVE = "VALVE"
     ENTITY = "ENTITY"
+    ROOM = "ROOM"
 
 class TargetTemperatureSelector(str, Enum):
     TARGET = "TARGET"

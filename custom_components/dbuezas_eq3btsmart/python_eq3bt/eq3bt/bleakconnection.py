@@ -73,8 +73,9 @@ class BleakConnection:
         self._round_robin = 0
         self._idle_handle = None  # TEST HA205: pending idle disconnect
 
-    def register_connection_callback(self, callback) -> None:
+    def register_connection_callback(self, callback):
         self._connection_callbacks.append(callback)
+        return lambda: self._connection_callbacks.remove(callback)
 
     def _on_connection_event(self) -> None:
         for callback in self._connection_callbacks:

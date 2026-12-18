@@ -1,0 +1,8 @@
+{
+  "issues": {
+    "bthome_disabled": {
+      "title": "{name}: sensori BTHome disabilitati",
+      "description": "Riattivali."
+    }
+  }
+}

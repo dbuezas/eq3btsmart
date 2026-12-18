@@ -9,6 +9,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
 from . import config_flow
+from .bthome import async_follow_bthome
 from .python_eq3bt import eq3bt as eq3  # pylint: disable=import-error
 from .const import (
     CONF_ADAPTER,
@@ -53,6 +54,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # This creates each HA object for each platform your device requires.
     # It's done by calling the `async_setup_entry` function in each platform module.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_follow_bthome(hass, entry, thermostat)
 
     return True
 

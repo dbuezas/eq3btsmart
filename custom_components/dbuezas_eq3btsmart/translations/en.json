@@ -40,5 +40,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "bthome_disabled": {
+      "title": "{name}: BTHome sensors disabled",
+      "description": "Enable them."
+    }
   }
 }

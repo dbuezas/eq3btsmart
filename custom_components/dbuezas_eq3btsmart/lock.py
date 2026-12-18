@@ -2,6 +2,7 @@ from .const import DOMAIN
 import logging
 
 from homeassistant.helpers.device_registry import format_mac
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Mode, Thermostat
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.lock import LockEntity
@@ -25,7 +26,7 @@ async def async_setup_entry(
     async_add_entities(new_devices)
 
 
-class Base(LockEntity):
+class Base(EQ3Entity, LockEntity):
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
@@ -46,7 +47,6 @@ class Base(LockEntity):
 class LockedSwitch(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Locked"
 
     async def async_lock(self, **kwargs):

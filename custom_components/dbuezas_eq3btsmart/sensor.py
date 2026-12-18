@@ -11,6 +11,7 @@ from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_DEBUG_MODE, DOMAIN
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
 _LOGGER = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ async def async_setup_entry(
         async_add_entities(new_devices)
 
 
-class Base(SensorEntity):
+class Base(EQ3Entity, SensorEntity):
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
@@ -62,7 +63,6 @@ class Base(SensorEntity):
 class ValveSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Valve"
         self._attr_icon = "mdi:pipe-valve"
         self._attr_native_unit_of_measurement = "%"
@@ -75,7 +75,6 @@ class ValveSensor(Base):
 class AwayEndSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Away until"
         self._attr_device_class = "date"
 
@@ -87,7 +86,6 @@ class AwayEndSensor(Base):
 class RssiSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat._conn.register_connection_callback(self.schedule_update_ha_state)
         self._attr_name = "Rssi"
         self._attr_native_unit_of_measurement = "dBm"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -100,7 +98,6 @@ class RssiSensor(Base):
 class SerialNumberSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Serial"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -112,11 +109,11 @@ class SerialNumberSensor(Base):
 class FirmwareVersionSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Firmware Version"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
         asyncio.get_event_loop().create_task(self.fetch_serial())
 
     async def fetch_serial(self):
@@ -161,7 +158,6 @@ class MacSensor(Base):
 class RetriesSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat._conn.register_connection_callback(self.schedule_update_ha_state)
         self._attr_name = "Retries"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -173,7 +169,6 @@ class RetriesSensor(Base):
 class PathSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat._conn.register_connection_callback(self.schedule_update_ha_state)
         self._attr_name = "Path"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 

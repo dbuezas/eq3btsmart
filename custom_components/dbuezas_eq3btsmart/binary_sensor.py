@@ -3,6 +3,7 @@ import json
 import logging
 
 from homeassistant.helpers.device_registry import format_mac
+from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.binary_sensor import BinarySensorEntity
@@ -36,7 +37,7 @@ async def async_setup_entry(
         async_add_entities(new_devices)
 
 
-class Base(BinarySensorEntity):
+class Base(EQ3Entity, BinarySensorEntity):
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
@@ -56,7 +57,6 @@ class Base(BinarySensorEntity):
 class BusySensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat._conn.register_connection_callback(self.schedule_update_ha_state)
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_name = "Busy"
 
@@ -74,7 +74,6 @@ def json_serial(obj):
 class ConnectedSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat._conn.register_connection_callback(self.schedule_update_ha_state)
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_name = "Connected"
         self._attr_device_class = "connectivity"
@@ -101,7 +100,6 @@ class ConnectedSensor(Base):
 class BatterySensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Battery"
         self._attr_device_class = "battery"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -114,7 +112,6 @@ class BatterySensor(Base):
 class WindowOpenSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "Window Open"
         self._attr_device_class = "window"
 
@@ -126,7 +123,6 @@ class WindowOpenSensor(Base):
 class DSTSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        _thermostat.register_update_callback(self.schedule_update_ha_state)
         self._attr_name = "dSt"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
