@@ -2,7 +2,8 @@ import asyncio
 import json
 import logging
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components import bluetooth
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -35,7 +36,7 @@ async def async_setup_entry(
     async_add_entities(new_devices)
     if debug_mode:
         new_devices = [
-            RssiSensor(eq3),
+            SignalStrengthSensor(eq3),
             MacSensor(eq3),
             RetriesSensor(eq3),
             PathSensor(eq3),
@@ -83,18 +84,24 @@ class AwayEndSensor(Base):
         return self._thermostat.away_end if self._thermostat.away else None
 
 
-class RssiSensor(Base):
+class SignalStrengthSensor(Base):
     _always_available = True
 
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        self._attr_name = "Rssi"
+        self._attr_name = "Signal strength"
+        self._attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
         self._attr_native_unit_of_measurement = "dBm"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        # The last advertisement needs no connection, which may be a day apart: read it every 30 s.
+        self._attr_should_poll = True
 
     @property
-    def state(self):
-        return self._thermostat._conn.rssi
+    def native_value(self):
+        info = bluetooth.async_last_service_info(
+            self.hass, self._thermostat.mac.upper(), connectable=False
+        )
+        return info.rssi if info else self._thermostat._conn.rssi
 
 
 class SerialNumberSensor(Base):

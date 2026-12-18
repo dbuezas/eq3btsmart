@@ -63,11 +63,11 @@ def valve(enable_custom_integrations, enable_bluetooth):
         yield valve
 
 
-async def broadcast(hass, *payloads):
+async def broadcast(hass, *payloads, rssi=-60):
     for data in payloads:
         _get_manager(hass).scanner_adv_received(
             BluetoothServiceInfoBleak(
-                name="CC-RT-BLE", address=MAC, rssi=-60, manufacturer_data={},
+                name="CC-RT-BLE", address=MAC, rssi=rssi, manufacturer_data={},
                 service_data={"0000fcd2-0000-1000-8000-00805f9b34fb": data},
                 service_uuids=[], source="local", device=BLEDevice(MAC, "CC-RT-BLE", {}),
                 advertisement=None, connectable=False, time=time.monotonic(), tx_power=None,
@@ -84,11 +84,11 @@ async def setup(hass, domain, **kwargs):
     return entry
 
 
-async def setup_trv(hass, bthome=True):
+async def setup_trv(hass, bthome=True, **options):
     if bthome:
         await setup(hass, "bthome")
         await broadcast(hass, numbers(11, 20, 50), flags())
-    options = {"scan_interval": 1440, "conf_current_temp_selector": "ROOM"}
+    options = {"scan_interval": 1440, "conf_current_temp_selector": "ROOM", **options}
     return await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options=options)
 
 
@@ -244,3 +244,10 @@ async def test_stock_firmware_has_no_bthome(hass, valve):
     await setup_trv(hass, bthome=False)
     assert hass.states.get(CLIMATE).state == "heat"
     assert not ir.async_get(hass).issues
+
+
+async def test_signal_strength_from_the_last_advertisement(hass, valve):
+    await setup_trv(hass, conf_debug_mode=True)
+    await broadcast(hass, numbers(12, 20, 50), rssi=-71)
+    await after_two_minutes(hass)
+    assert hass.states.get("sensor.trv_signal_strength").state == "-71"
