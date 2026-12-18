@@ -4,7 +4,6 @@ This creates a new event loop that is used to integrate bleak's
 asyncio functions to synchronous architecture of python-eq3bt.
 """
 import asyncio
-import contextlib
 import logging
 
 from bleak import BleakClient
@@ -26,10 +25,10 @@ CONNECT_ATTEMPTS = 2
 # schedule, a few clicks on the target) shares one connect, and an idle thermostat holds no link
 # (a held link costs battery and halves the advert rate a scanner receives).
 IDLE_DISCONNECT = 5
-# TEST (eq3-firmware-mod HA194): a request refused with one of these right after a connect means the
-# client wrote a handle the thermostat no longer has -- the attribute table Home Assistant (and an
-# ESPHome proxy, in its flash) saved before the thermostat's firmware changed. The saved table is
-# cleared, so the next request connects with a fresh discovery.
+# A request refused with one of these right after a connect means the client wrote a handle the
+# thermostat no longer has: the attribute table BlueZ (or an ESPHome proxy, in its flash) saved before
+# the thermostat's firmware changed. That request fails; the saved table is cleared, so the next
+# request discovers the layout again.
 STALE_LAYOUT_ERRORS = ("Invalid handle", "Illegal parameter", "ATT error: 0x01")
 
 # Handles in linux and BTProxy are off by 1. Using UUIDs instead for consistency
@@ -129,7 +128,7 @@ class BleakConnection:
         """Wait for Home Assistant to see the thermostat, as just after a restart: not a retry."""
         if bluetooth.async_ble_device_from_address(self._hass, self._mac, connectable=True):
             return
-        with contextlib.suppress(TimeoutError):
+        try:
             await bluetooth.async_process_advertisements(
                 self._hass,
                 lambda service_info: True,
@@ -137,6 +136,8 @@ class BleakConnection:
                 bluetooth.BluetoothScanningMode.PASSIVE,
                 timeout,
             )
+        except TimeoutError:
+            _LOGGER.warning("[%s] not seen by any Bluetooth adapter or proxy for %s s", self._name, timeout)
 
     async def throw_if_terminating(self):
         if self._terminate_event.is_set():
@@ -249,8 +250,8 @@ class BleakConnection:
         except Exception as err:  # noqa: BLE001
             cleared = f"failed: {err}"
         _LOGGER.warning(
-            "[%s] the saved GATT layout of this thermostat is stale; cleared it (%s), "
-            "reconnecting with a fresh discovery",
+            "[%s] the saved GATT layout of this thermostat is stale; cleared it (%s). "
+            "This request failed; the next one discovers the layout again",
             self._name,
             cleared,
         )
