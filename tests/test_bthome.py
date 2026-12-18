@@ -8,7 +8,7 @@ import pytest
 from bleak.backends.device import BLEDevice
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
 from homeassistant.components.bluetooth.api import _get_manager
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -358,3 +358,10 @@ async def test_current_temperature_from_an_external_sensor(hass, valve):
     hass.states.async_set("sensor.room", "unavailable")
     await hass.async_block_till_done()
     assert hass.states.get(CLIMATE).attributes["current_temperature"] is None
+
+
+async def test_firmware_version_on_the_device(hass, valve, caplog):
+    entry = await setup_trv(hass, bthome=False)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert [d.sw_version for d in device] == ["202"]
+    assert "deprecated" not in caplog.text

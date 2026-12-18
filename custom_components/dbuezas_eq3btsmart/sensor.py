@@ -137,13 +137,10 @@ class FirmwareVersionSensor(Base):
             _LOGGER.error(f"[{self._thermostat.name}] Error fetching serial number: {e}")
             return
 
-        device_registry = dr.async_get(self.hass)
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, self._thermostat.mac)},
-        )
-        if device:
-            device_registry.async_update_device(
-                device_id=device.id, sw_version=self._thermostat.firmware_version
+        # The device this entity belongs to; async_get_device is deprecated.
+        if self.registry_entry and self.registry_entry.device_id:
+            dr.async_get(self.hass).async_update_device(
+                self.registry_entry.device_id, sw_version=self._thermostat.firmware_version
             )
 
         _LOGGER.debug(
