@@ -55,6 +55,8 @@ class Base(EQ3Entity, BinarySensorEntity):
 
 
 class BusySensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -72,6 +74,8 @@ def json_serial(obj):
 
 
 class ConnectedSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_entity_category = EntityCategory.DIAGNOSTIC

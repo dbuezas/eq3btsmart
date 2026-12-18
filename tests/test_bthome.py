@@ -179,7 +179,15 @@ async def test_every_entity_follows_the_availability(hass, valve):
         lost(manager.async_last_service_info(MAC, False))
     await hass.async_block_till_done()
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert {hass.states.get(e.entity_id).state for e in entities} == {"unavailable"}
+    available = {
+        e.entity_id for e in entities if hass.states.get(e.entity_id).state != "unavailable"
+    }
+    # What connects to the thermostat, or describes it, stays usable.
+    assert available == {
+        "button.trv_fetch_schedule",
+        "sensor.trv_firmware_version",
+        "sensor.trv_serial",
+    }
     await broadcast(hass, numbers(12, 19, 50))
     assert hass.states.get(CLIMATE).attributes["temperature"] == 19
 

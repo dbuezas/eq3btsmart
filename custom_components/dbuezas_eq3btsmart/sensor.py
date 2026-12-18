@@ -84,6 +84,8 @@ class AwayEndSensor(Base):
 
 
 class RssiSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Rssi"
@@ -96,6 +98,8 @@ class RssiSensor(Base):
 
 
 class SerialNumberSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Serial"
@@ -107,6 +111,8 @@ class SerialNumberSensor(Base):
 
 
 class FirmwareVersionSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Firmware Version"
@@ -145,6 +151,8 @@ class FirmwareVersionSensor(Base):
 
 
 class MacSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "MAC"
@@ -156,6 +164,8 @@ class MacSensor(Base):
 
 
 class RetriesSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Retries"
@@ -167,6 +177,8 @@ class RetriesSensor(Base):
 
 
 class PathSensor(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Path"

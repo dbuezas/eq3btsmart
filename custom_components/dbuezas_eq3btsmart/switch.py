@@ -109,6 +109,8 @@ class BoostSwitch(Base):
 
 
 class ConnectionSwitch(Base):
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Connection"

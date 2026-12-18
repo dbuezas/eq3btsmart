@@ -101,6 +101,8 @@ async def async_setup_entry(
 class Base(EQ3Entity, ButtonEntity):
     """Representation of an eQ-3 Bluetooth Smart thermostat."""
 
+    _always_available = True
+
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True

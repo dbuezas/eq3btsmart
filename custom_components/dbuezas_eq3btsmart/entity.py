@@ -6,6 +6,9 @@ from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
 class EQ3Entity(Entity):
     _thermostat: Thermostat
+    # True for what still works when the thermostat can't be read: the buttons and the switch
+    # that connect to it, and what describes the link. Else a failed read would hide them.
+    _always_available = False
 
     async def async_added_to_hass(self) -> None:
         # Not in __init__: a disabled entity is created but never added, and can't be updated.
@@ -25,4 +28,4 @@ class EQ3Entity(Entity):
     @property
     def available(self) -> bool:
         """Return if the thermostat is heard, or on stock firmware if the last read worked."""
-        return self._thermostat.available
+        return self._always_available or self._thermostat.available
