@@ -20,16 +20,15 @@ from typing import cast
 from bleak.backends.device import BLEDevice
 
 REQUEST_TIMEOUT = 5
-RETRY_BACK_OFF_FACTOR = 0.25
-RETRIES = 14
-# TEST (eq3-firmware-mod HA205): with "stay connected" off, keep the link this many seconds after the
-# last request, then disconnect -- so a burst of changes shares one connect, and an idle thermostat
-# holds no link (a held link halves the advert rate a scanner receives, FINDINGS.md).
-IDLE_DISCONNECT = 10
-# TEST (eq3-firmware-mod HA194): a request refused with one of these right after a connect means the
-# client wrote a handle the thermostat no longer has -- the attribute table Home Assistant (and an
-# ESPHome proxy, in its flash) saved before the thermostat's firmware changed. The saved table is
-# cleared and the retry connects with a fresh discovery.
+CONNECT_ATTEMPTS = 2
+# Keep the link this many seconds after the last request, then disconnect: a burst of changes (a
+# schedule, a few clicks on the target) shares one connect, and an idle thermostat holds no link
+# (a held link costs battery and halves the advert rate a scanner receives).
+IDLE_DISCONNECT = 5
+# A request refused with one of these right after a connect means the client wrote a handle the
+# thermostat no longer has: the attribute table BlueZ (or an ESPHome proxy, in its flash) saved before
+# the thermostat's firmware changed. That request fails; the saved table is cleared, so the next
+# request discovers the layout again.
 STALE_LAYOUT_ERRORS = ("Invalid handle", "Illegal parameter", "ATT error: 0x01")
 
 # Handles in linux and BTProxy are off by 1. Using UUIDs instead for consistency
@@ -50,7 +49,6 @@ class BleakConnection:
         mac: str,
         name: str,
         adapter: str,
-        stay_connected: bool,
         hass: HomeAssistant,
         callback,
     ):
@@ -58,7 +56,6 @@ class BleakConnection:
         self._mac = mac
         self._name = name
         self._adapter = adapter
-        self._stay_connected = stay_connected
         self._hass = hass
         self._callback = callback
         self._notify_event = asyncio.Event()
@@ -68,7 +65,6 @@ class BleakConnection:
         self._conn: BleakClient | None = None
         self._ble_device: BLEDevice | None = None
         self._connection_callbacks = []
-        self.retries = 0
         self._round_robin = 0
         self._idle_handle = None  # TEST HA205: pending idle disconnect
 
@@ -99,12 +95,14 @@ class BleakConnection:
 
     def _arm_idle(self):
         self._cancel_idle()
-        self._idle_handle = self._hass.loop.call_later(
-            IDLE_DISCONNECT, lambda: self._hass.async_create_task(self._async_idle_disconnect())
+        self._idle_handle = handle = self._hass.loop.call_later(
+            IDLE_DISCONNECT, lambda: self._hass.async_create_task(self._async_idle_disconnect(handle))
         )
 
-    async def _async_idle_disconnect(self):
+    async def _async_idle_disconnect(self, handle):
         async with self._lock:  # never in the middle of a request
+            if self._idle_handle is not handle:
+                return  # a request came while this waited for the lock, and armed a new timer
             self._idle_handle = None
             if self._conn is not None and self._conn.is_connected:
                 _LOGGER.debug("[%s] idle %s s, disconnecting", self._name, IDLE_DISCONNECT)
@@ -126,6 +124,21 @@ class BleakConnection:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("[%s] disconnect failed, client dropped anyway: %s", self._name, err)
 
+    async def async_wait_until_seen(self, timeout: float) -> None:
+        """Wait for Home Assistant to see the thermostat, as just after a restart: not a retry."""
+        if bluetooth.async_ble_device_from_address(self._hass, self._mac, connectable=True):
+            return
+        try:
+            await bluetooth.async_process_advertisements(
+                self._hass,
+                lambda service_info: True,
+                {"address": self._mac, "connectable": True},
+                bluetooth.BluetoothScanningMode.PASSIVE,
+                timeout,
+            )
+        except TimeoutError:
+            _LOGGER.warning("[%s] not seen by any Bluetooth adapter or proxy for %s s", self._name, timeout)
+
     async def throw_if_terminating(self):
         if self._terminate_event.is_set():
             if self._conn:
@@ -143,15 +156,8 @@ class BleakConnection:
             )
             if self._ble_device == None:
                 raise Exception("Device not found")
-
-            self._conn = await establish_connection(
-                client_class=BleakClient,
-                device=self._ble_device,
-                name=self._name,
-                disconnected_callback=lambda client: self._on_connection_event(),
-                max_attempts=2,
-                use_services_cache=True,
-            )
+            # Home Assistant's client picks the adapter or proxy itself.
+            client_class = BleakClient
         else:
             device_advertisement_datas = sorted(
                 bluetooth.async_scanner_devices_by_address(
@@ -181,13 +187,19 @@ class BleakConnection:
                 d_and_a = list[0]
             self.rssi = d_and_a.advertisement.rssi
             self._ble_device = d_and_a.ble_device
-            UnwrappedBleakClient = cast(type[BleakClient], BleakClient.__bases__[0])
-            self._conn = UnwrappedBleakClient(
-                self._ble_device,
-                disconnected_callback=lambda client: self._on_connection_event(),
-                dangerous_use_bleak_cache=True,
-            )
-            await self._conn.connect()
+            # The plain bleak client connects through the adapter of this device entry.
+            client_class = cast(type[BleakClient], BleakClient.__bases__[0])
+
+        # The connection is retried here, the same way on every adapter.
+        self._conn = await establish_connection(
+            client_class=client_class,
+            device=self._ble_device,
+            name=self._name,
+            disconnected_callback=lambda client: self._on_connection_event(),
+            max_attempts=CONNECT_ATTEMPTS,
+            # A saved GATT layout breaks the thermostat after a firmware update: always discover.
+            use_services_cache=False,
+        )
 
         self._on_connection_event()
 
@@ -210,16 +222,15 @@ class BleakConnection:
                 handle.uuid,
             )
 
-    async def async_make_request(self, value, retries=RETRIES):
+    async def async_make_request(self, value):
         """Write a GATT Command with callback - not utf-8."""
         async with self._lock:  # only one concurrent request per thermostat
             self._cancel_idle()
             try:
-                await self._async_make_request_try(value, retries)
+                await self._async_make_request_once(value)
             finally:
-                self.retries = 0
-                if not self._stay_connected and not self._terminate_event.is_set():
-                    self._arm_idle()  # TEST HA205: disconnect after IDLE_DISCONNECT s of quiet
+                if not self._terminate_event.is_set():
+                    self._arm_idle()
                 self._on_connection_event()
 
     async def _async_clear_gatt_cache(self):
@@ -239,50 +250,32 @@ class BleakConnection:
         except Exception as err:  # noqa: BLE001
             cleared = f"failed: {err}"
         _LOGGER.warning(
-            "[%s] the saved GATT layout of this thermostat is stale; cleared it (%s), "
-            "reconnecting with a fresh discovery",
+            "[%s] the saved GATT layout of this thermostat is stale; cleared it (%s). "
+            "This request failed; the next one discovers the layout again",
             self._name,
             cleared,
         )
 
-    async def _async_make_request_try(self, value, retries):
-        self.retries = 0
-        cache_cleared = False
-        while True:
-            self.retries += 1
-            self._on_connection_event()
-            try:
-                await self.throw_if_terminating()
-                conn = await self.async_get_connection()
-                self._notify_event.clear()
-                if value != "ONLY CONNECT":
-                    if getattr(self, '_notify_conn', None) is not conn:   # TEST HA191: once per link
-                        await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
-                        self._notify_conn = conn
-                    await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
-                    await asyncio.wait_for(
-                        self._notify_event.wait(), REQUEST_TIMEOUT
-                    )
-                    # TEST HA205: no disconnect here any more -- async_make_request arms the idle timer
-                return
-            except Exception as ex:
-                await self.throw_if_terminating()
-                # TEST HA194: once per request, and while the link is still up (see the method).
-                if not cache_cleared and any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
-                    cache_cleared = True
-                    await self._async_clear_gatt_cache()
-                # TEST HA205: a failed request must not leave a half-working link that the next try
-                # (and every later poll) would reuse; drop it so the retry connects afresh.
-                await self._async_drop_link()
-                _LOGGER.debug(
-                    "[%s] Broken connection [retry %s/%s]: %s",
-                    self._name,
-                    self.retries,
-                    retries,
-                    ex,
-                    exc_info=True,
-                )
-                self._round_robin = self._round_robin + 1
-                if self.retries >= retries:
-                    raise ex
-                await asyncio.sleep(RETRY_BACK_OFF_FACTOR * self.retries)
+    async def _async_make_request_once(self, value):
+        """One try. Home Assistant's Bluetooth stack already retries the connection itself."""
+        try:
+            await self.throw_if_terminating()
+            conn = await self.async_get_connection()
+            self._notify_event.clear()
+            if value != "ONLY CONNECT":
+                if getattr(self, "_notify_conn", None) is not conn:  # once per link
+                    await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
+                    self._notify_conn = conn
+                await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
+                await asyncio.wait_for(self._notify_event.wait(), REQUEST_TIMEOUT)
+        except Exception as ex:
+            await self.throw_if_terminating()
+            # While the link is still up (see the method).
+            if any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
+                await self._async_clear_gatt_cache()
+            # A failed request must not leave a half-working link that the next request would reuse.
+            await self._async_drop_link()
+            # With several local adapters, the next request uses the next one.
+            self._round_robin += 1
+            _LOGGER.debug("[%s] request failed: %s", self._name, ex, exc_info=True)
+            raise

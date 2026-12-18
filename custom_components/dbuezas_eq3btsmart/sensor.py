@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 from homeassistant.components import bluetooth
@@ -10,7 +9,7 @@ from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_DEBUG_MODE, DOMAIN
+from .const import CONF_DEBUG_MODE, DOMAIN, SCAN_INTERVAL
 from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
@@ -37,7 +36,6 @@ async def async_setup_entry(
         new_devices = [
             SignalStrengthSensor(eq3),
             MacSensor(eq3),
-            RetriesSensor(eq3),
             PathSensor(eq3),
         ]
         async_add_entities(new_devices)
@@ -128,22 +126,22 @@ class FirmwareVersionSensor(Base):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        asyncio.get_event_loop().create_task(self.fetch_serial())
+        self.platform.config_entry.async_create_background_task(
+            self.hass, self.fetch_serial(), f"{DOMAIN} serial {self.entity_id}"
+        )
 
     async def fetch_serial(self):
+        await self._thermostat.async_wait_until_seen(SCAN_INTERVAL.total_seconds())
         try:
             await self._thermostat.async_query_id()
         except Exception as e:
             _LOGGER.error(f"[{self._thermostat.name}] Error fetching serial number: {e}")
             return
 
-        device_registry = dr.async_get(self.hass)
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, self._thermostat.mac)},
-        )
-        if device:
-            device_registry.async_update_device(
-                device_id=device.id, sw_version=self._thermostat.firmware_version
+        # The device this entity belongs to; async_get_device is deprecated.
+        if self.registry_entry and self.registry_entry.device_id:
+            dr.async_get(self.hass).async_update_device(
+                self.registry_entry.device_id, sw_version=self._thermostat.firmware_version
             )
 
         _LOGGER.debug(
@@ -169,19 +167,6 @@ class MacSensor(Base):
     @property
     def state(self):
         return self._thermostat.mac
-
-
-class RetriesSensor(Base):
-    _always_available = True
-
-    def __init__(self, _thermostat: Thermostat):
-        super().__init__(_thermostat)
-        self._attr_name = "Retries"
-        self._attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    @property
-    def state(self):
-        return self._thermostat._conn.retries
 
 
 class PathSensor(Base):

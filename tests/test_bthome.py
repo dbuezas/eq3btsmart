@@ -1,14 +1,17 @@
 """Run from the repository root: pip install -r requirements_test.txt, then pytest."""
+import sys
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
+from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import BleakConnection
 import pytest
 from bleak.backends.device import BLEDevice
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
 from homeassistant.components.bluetooth.api import _get_manager
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -35,6 +38,7 @@ class Valve:
 
     target = 20.0
     reachable = True
+    gates = []  # events that the next requests wait for, one each
     mode = 0x21  # manual, locked
     away = bytes(4)  # day, year - 2000, half hours, month: read only with the away flag (0x02)
 
@@ -42,6 +46,8 @@ class Valve:
         self.commands = []
 
     async def request(self, connection, value):
+        if self.gates:
+            await self.gates.pop(0).wait()
         if not self.reachable:
             raise Exception("Device not found")
         self.commands.append(bytes(value))
@@ -65,7 +71,23 @@ def valve(enable_custom_integrations, enable_bluetooth):
         yield valve
 
 
-async def broadcast(hass, *payloads, rssi=-60):
+async def advertise(hass):
+    """A plain connectable advertisement: Home Assistant now sees the thermostat.
+
+    Named as the 2.0x firmware names it (eQ3-<name>): CC-RT-BLE would also start the discovery of
+    Home Assistant's own eq3btsmart.
+    """
+    _get_manager(hass).scanner_adv_received(
+        BluetoothServiceInfoBleak(
+            name="eQ3-TRV", address=MAC, rssi=-60, manufacturer_data={}, service_data={},
+            service_uuids=[], source="local", device=BLEDevice(MAC, "eQ3-TRV", {}),
+            advertisement=None, connectable=True, time=time.monotonic(), tx_power=None,
+        )
+    )
+    await hass.async_block_till_done()
+
+
+async def broadcast(hass, *payloads, rssi=-60, wait=True):
     for data in payloads:
         _get_manager(hass).scanner_adv_received(
             BluetoothServiceInfoBleak(
@@ -75,14 +97,20 @@ async def broadcast(hass, *payloads, rssi=-60):
                 advertisement=None, connectable=False, time=time.monotonic(), tx_power=None,
             )
         )
-        await hass.async_block_till_done()
+        if wait:
+            await hass.async_block_till_done()
+        else:  # a held request would keep async_block_till_done waiting
+            await asyncio.sleep(0.01)
 
 
 async def setup(hass, domain, **kwargs):
+    if domain == DOMAIN:
+        await advertise(hass)
+        kwargs.setdefault("minor_version", 2)  # options of this version
     entry = MockConfigEntry(domain=domain, unique_id=MAC, **kwargs)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 
@@ -90,7 +118,6 @@ async def setup_trv(hass, bthome=True, **options):
     if bthome:
         await setup(hass, "bthome")
         await broadcast(hass, numbers(11, 20, 50), flags())
-    options = {"scan_interval": 1440, "conf_current_temp_selector": "ROOM", **options}
     return await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options=options)
 
 
@@ -116,7 +143,7 @@ async def test_follows_bthome_without_connecting(hass, valve):
     assert hass.states.get("lock.trv_locked").state == "unlocked"
     await broadcast(hass, flags(mode=2))
     assert hass.states.get("switch.trv_away").state == "on"
-    assert len(valve.commands) == commands
+    assert len(valve.commands) == commands, [c.hex() for c in valve.commands]
 
 
 async def test_command_is_not_undone_by_an_old_broadcast(hass, valve):
@@ -140,24 +167,16 @@ async def after_two_minutes(hass):
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-async def test_failed_off_is_retried_once(hass, valve):
+async def test_failed_off_shows_the_reported_target_and_is_not_retried(hass, valve):
     await fail_off(hass, valve)
-    valve.reachable = True
-    await after_two_minutes(hass)
-    assert valve.target == 4.5
-    assert hass.states.get(CLIMATE).state == "off"
-
-
-async def test_off_is_dropped_after_the_retry(hass, valve):
-    await fail_off(hass, valve)
-    await after_two_minutes(hass)
     assert hass.states.get(CLIMATE).attributes["temperature"] == 20
-    valve.reachable, valve.target = True, 22
-    await broadcast(hass, numbers(12, 22, 50))
+    valve.reachable = True
+    commands = len(valve.commands)
+    await after_two_minutes(hass)
     await hass.data["climate"].get_entity(CLIMATE).async_scan()
     await hass.async_block_till_done()
-    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
-    assert valve.target == 22
+    assert [c[0] for c in valve.commands[commands:]] == [0x03]  # only the read
+    assert valve.target == 20
 
 
 async def test_new_command_replaces_the_failed_off(hass, valve):
@@ -212,7 +231,7 @@ async def test_disabled_and_renamed_bthome_sensors(hass, valve):
     assert issue not in ir.async_get(hass).issues
     await broadcast(hass, numbers(12, 19, 50))
     assert hass.states.get(CLIMATE).attributes["temperature"] == 19
-    assert len(valve.commands) == commands
+    assert len(valve.commands) == commands, [c.hex() for c in valve.commands]
 
 
 async def test_bthome_set_up_later(hass, valve):
@@ -325,6 +344,7 @@ async def test_a_mac_typed_in_lower_case(hass, valve):
         result["flow_id"], {"name": "TRV", "mac": MAC.lower()}
     )
     assert result["data"]["mac"] == MAC
+    await advertise(hass)  # lets the first read finish
 
 
 async def test_an_unknown_mode_is_not_off(hass, valve):
@@ -332,7 +352,7 @@ async def test_an_unknown_mode_is_not_off(hass, valve):
     await setup(hass, "bthome")
     await broadcast(hass, numbers(11, 20, 50))
     valve.reachable = False
-    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={"scan_interval": 1440})
+    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options={})
     assert hass.states.get(CLIMATE).state == "unknown"
     assert hass.states.get(CLIMATE).attributes.get("hvac_action") is None
     await broadcast(hass, flags(mode=0))
@@ -348,5 +368,194 @@ async def test_failed_temperature_after_a_failed_off_shows_the_reported_target(h
     valve.reachable = True
     commands = len(valve.commands)
     await after_two_minutes(hass)
-    assert len(valve.commands) == commands
+    assert len(valve.commands) == commands, [c.hex() for c in valve.commands]
     assert valve.target == 20
+
+
+async def test_current_temperature_from_an_external_sensor(hass, valve):
+    hass.states.async_set("sensor.room", "19.5")
+    await setup_trv(hass, conf_external_temp_sensor="sensor.room")
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] == 19.5
+    hass.states.async_set("sensor.room", "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] is None
+
+
+async def test_firmware_version_on_the_device(hass, valve, caplog):
+    entry = await setup_trv(hass, bthome=False)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert [d.sw_version for d in device] == ["202"]
+    assert "deprecated" not in caplog.text
+
+
+async def test_a_failed_request_is_tried_once(hass):
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
+    tries = []
+
+    async def unreachable():
+        tries.append(1)
+        raise Exception("Device not found")
+
+    with patch.object(conn, "async_get_connection", unreachable):
+        with pytest.raises(Exception, match="Device not found"):
+            await conn.async_make_request(bytes([0x03]))
+    assert len(tries) == 1
+    conn.shutdown()
+
+
+async def test_a_chosen_adapter_also_connects_with_retries(hass):
+    """With a fixed adapter, the connection goes through establish_connection too."""
+    module = "custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection"
+    device = BLEDevice(MAC, "CC-RT-BLE", {"props": {"Adapter": "/org/bluez/hci1"}})
+    seen = type("Seen", (), {"ble_device": device, "advertisement": type("A", (), {"rssi": -60})()})()
+    calls = []
+
+    async def establish(client_class, device, **kwargs):
+        calls.append((client_class, device))
+        raise Exception("no link")
+
+    conn = BleakConnection(MAC, "TRV", "/org/bluez/hci1", hass=hass, callback=None)
+    with (
+        patch(f"{module}.bluetooth.async_scanner_devices_by_address", return_value=[seen]),
+        patch(f"{module}.establish_connection", establish),
+        pytest.raises(Exception, match="no link"),
+    ):
+        await conn.async_get_connection()
+    wrapped = sys.modules[module].BleakClient
+    assert calls == [(wrapped.__bases__[0], device)]  # the plain client, not Home Assistant's
+
+
+async def test_the_link_closes_after_a_few_idle_seconds(hass):
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
+    link = type("Link", (), {"is_connected": True})()
+    link.disconnect = AsyncMock(side_effect=lambda: setattr(link, "is_connected", False))
+
+    async def connect():
+        conn._conn = link
+        return link
+
+    with patch.object(conn, "async_get_connection", connect):
+        await conn.async_make_request("ONLY CONNECT")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=4))
+    await hass.async_block_till_done()
+    assert link.is_connected
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert not link.is_connected
+
+
+async def test_the_saved_gatt_layout_is_not_used(hass):
+    module = "custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection"
+    options = {}
+
+    async def establish(client_class, device, **kwargs):
+        options.update(kwargs)
+        raise Exception("no link")
+
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
+    with (
+        patch(f"{module}.bluetooth.async_ble_device_from_address", return_value=BLEDevice(MAC, "TRV", {})),
+        patch(f"{module}.establish_connection", establish),
+        pytest.raises(Exception, match="no link"),
+    ):
+        await conn.async_get_connection()
+    assert options["use_services_cache"] is False
+
+
+async def test_the_first_read_waits_until_the_thermostat_is_seen(hass, valve):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=MAC, title="TRV", data={"name": "TRV", "mac": MAC})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert valve.commands == []
+    await advertise(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert {c[0] for c in valve.commands} == {0x00, 0x03}  # serial and status
+
+
+async def test_an_older_request_does_not_bring_back_its_target(hass, valve):
+    await setup_trv(hass)
+    first, second = asyncio.Event(), asyncio.Event()
+    valve.gates = [first, second]
+
+    def set_to(temperature):  # without waiting for every task, as the second one is held
+        return asyncio.create_task(hass.services.async_call(
+            "climate", "set_temperature", {"entity_id": CLIMATE, "temperature": temperature}, blocking=True
+        ))
+
+    to_21, to_22 = set_to(21), set_to(22)
+    await asyncio.sleep(0.01)
+    try:
+        first.set()
+        await to_21
+        await broadcast(hass, numbers(11, 21, 50), wait=False)
+        assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+    finally:
+        second.set()  # never leaves the second request held
+        await to_22
+    assert valve.target == 22
+
+
+async def test_a_request_while_the_idle_disconnect_waits_keeps_the_link(hass):
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
+    link = type("Link", (), {"is_connected": True})()
+    link.disconnect = AsyncMock(side_effect=lambda: setattr(link, "is_connected", False))
+
+    async def connect():
+        conn._conn = link
+        return link
+
+    with patch.object(conn, "async_get_connection", connect):
+        await conn.async_make_request("ONLY CONNECT")
+        await conn._lock.acquire()  # a request is running when the timer fires
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+        await asyncio.sleep(0.01)
+        conn._cancel_idle()  # what that request does when it starts and ends
+        conn._arm_idle()
+        conn._lock.release()
+        await hass.async_block_till_done()
+        assert link.is_connected
+    conn.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("choice", "sensor_kept"), [("ENTITY", True), ("ROOM", False), ("UI", False)]
+)
+async def test_old_options_are_dropped(hass, valve, choice, sensor_kept):
+    old = {
+        "scan_interval": 10.0,
+        "conf_current_temp_selector": choice,
+        "conf_target_temp_selector": "TARGET",
+        "conf_stay_connected": False,
+        "conf_external_temp_sensor": "sensor.room",
+        "conf_adapter": "AUTO",
+    }
+    entry = await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options=old, minor_version=1)
+    assert entry.minor_version == 2
+    kept = {"conf_adapter": "AUTO"} | ({"conf_external_temp_sensor": "sensor.room"} if sensor_kept else {})
+    assert dict(entry.options) == kept
+
+
+async def test_without_bthome_it_is_read_every_ten_minutes(hass, valve):
+    await setup_trv(hass, bthome=False)
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] == 20  # the target, as in core
+    valve.target = 22  # changed on the thermostat
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+
+
+async def test_with_bthome_it_is_read_once_a_day(hass, valve):
+    await setup_trv(hass)
+    # The first read can end before the first broadcast reaches the thermostat object: one more read
+    # in 10 minutes, then once a day.
+    await broadcast(hass, flags())
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    commands = len(valve.commands)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=23))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(valve.commands) == commands
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(days=1, minutes=11))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [c[0] for c in valve.commands[commands:]] == [0x03]

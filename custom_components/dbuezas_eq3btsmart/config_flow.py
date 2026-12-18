@@ -1,7 +1,7 @@
 from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_MAC, CONF_NAME, CONF_SCAN_INTERVAL
+from homeassistant.const import CONF_MAC, CONF_NAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.device_registry import format_mac
@@ -12,20 +12,11 @@ from homeassistant.helpers.selector import selector
 
 from .const import (
     CONF_ADAPTER,
-    CONF_CURRENT_TEMP_SELECTOR,
     CONF_EXTERNAL_TEMP_SENSOR,
-    CONF_STAY_CONNECTED,
     CONF_DEBUG_MODE,
-    CONF_TARGET_TEMP_SELECTOR,
-    DEFAULT_TARGET_TEMP_SELECTOR,
     Adapter,
-    CurrentTemperatureSelector,
     DEFAULT_ADAPTER,
-    DEFAULT_CURRENT_TEMP_SELECTOR,
-    DEFAULT_SCAN_INTERVAL,
-    DEFAULT_STAY_CONNECTED,
     DOMAIN,
-    TargetTemperatureSelector,
 )
 import logging
 
@@ -36,6 +27,7 @@ class EQ3ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Config flow for EQ3 One"""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self):
         """Initialize the EQ3One flow."""
@@ -139,78 +131,6 @@ class OptionsFlowHandler(OptionsFlow):
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_SCAN_INTERVAL,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                            )
-                        },
-                    ): cv.positive_float,
-                    vol.Required(
-                        CONF_CURRENT_TEMP_SELECTOR,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_CURRENT_TEMP_SELECTOR,
-                                DEFAULT_CURRENT_TEMP_SELECTOR,
-                            )
-                        },
-                    ): selector(
-                        {
-                            "select": {
-                                "options": [
-                                    {
-                                        "label": "nothing",
-                                        "value": CurrentTemperatureSelector.NOTHING,
-                                    },
-                                    {
-                                        "label": "target temperature to be set (fast)",
-                                        "value": CurrentTemperatureSelector.UI,
-                                    },
-                                    {
-                                        "label": "target temperature in device",
-                                        "value": CurrentTemperatureSelector.DEVICE,
-                                    },
-                                    {
-                                        "label": "valve based calculation",
-                                        "value": CurrentTemperatureSelector.VALVE,
-                                    },
-                                    {
-                                        "label": "external entity",
-                                        "value": CurrentTemperatureSelector.ENTITY,
-                                    },
-                                    {
-                                        "label": "room temperature from BTHome (firmware 2.0x)",
-                                        "value": CurrentTemperatureSelector.ROOM,
-                                    },
-                                ],
-                            }
-                        }
-                    ),
-                    vol.Required(
-                        CONF_TARGET_TEMP_SELECTOR,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_TARGET_TEMP_SELECTOR,
-                                DEFAULT_TARGET_TEMP_SELECTOR,
-                            )
-                        },
-                    ): selector(
-                        {
-                            "select": {
-                                "options": [
-                                    {
-                                        "label": "target temperature to be set (fast)",
-                                        "value": TargetTemperatureSelector.TARGET,
-                                    },
-                                    {
-                                        "label": "target temperature in device",
-                                        "value": TargetTemperatureSelector.LAST_REPORTED,
-                                    },
-                                ],
-                            }
-                        }
-                    ),
                     vol.Optional(
                         CONF_EXTERNAL_TEMP_SENSOR,
                         description={
@@ -258,14 +178,6 @@ class OptionsFlowHandler(OptionsFlow):
                             }
                         }
                     ),
-                    vol.Required(
-                        CONF_STAY_CONNECTED,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_STAY_CONNECTED, DEFAULT_STAY_CONNECTED
-                            )
-                        },
-                    ): cv.boolean,
                     vol.Required(
                         CONF_DEBUG_MODE,
                         description={

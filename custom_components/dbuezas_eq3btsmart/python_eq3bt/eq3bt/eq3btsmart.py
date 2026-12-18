@@ -71,7 +71,6 @@ class Thermostat:
         mac: str,
         name: str,
         adapter: str,
-        stay_connected: bool,
         hass: HomeAssistant,
     ):
         """Initialize the thermostat."""
@@ -96,10 +95,12 @@ class Thermostat:
             mac=mac,
             name=name,
             adapter=adapter,
-            stay_connected=stay_connected,
             hass=hass,
             callback=self.handle_notification,
         )
+
+    async def async_wait_until_seen(self, timeout: float) -> None:
+        await self._conn.async_wait_until_seen(timeout)
 
     def register_update_callback(self, on_update):
         self._on_update_callbacks.append(on_update)
