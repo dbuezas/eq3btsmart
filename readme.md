@@ -9,12 +9,12 @@ A modernized temporary replacement for the native Home Assistant component.
 
 ## Installation
 
-> **This is the `wip-v2.0` branch**: work in progress for thermostats on my
-> [2.0x firmware](https://github.com/dbuezas/eq3-custom-fw). It finds thermostats with a name of their
-> own (aired as `eQ3-<name>`) and keeps the link open for a short time after each request. It is
-> published as a pre-release, so HACS does not install it by default. After installing with
-> option 1 or 2 below: `HACS` > `dbuezas_eq3btsmart` > `⋮` > `Redownload`, turn on
-> `Show beta versions`, pick the newest `alpha` version, then restart Home Assistant.
+> **Version 7 is in beta.** It is made for thermostats on my
+> [2.0x firmware](https://github.com/dbuezas/eq3-custom-fw), which broadcast their state over
+> BTHome, and it still works with the stock firmware. It is published as a pre-release, so HACS
+> does not install it by default: `HACS` > `dbuezas_eq3btsmart` > `⋮` > `Redownload`, turn on
+> `Show beta versions`, pick the newest `7.0.0-beta` version, then restart Home Assistant.
+> Some options and entities of version 6 are gone (see below).
 
 ### Option 1: [HACS](https://hacs.xyz/) Link
 
@@ -33,9 +33,9 @@ A modernized temporary replacement for the native Home Assistant component.
 8. Click `Download`
 9. Restart _Home Assistant_
 
-### Option 2: Manual copy
+### Option 3: Manual copy
 
-1. Copy the `dbuezas_eq3btsmart` folder inside `custom_components` of this repo to `/config/custom_components` in your Home Assistant instance
+1. Download `dbuezas_eq3btsmart.zip` from a [release](https://github.com/dbuezas/eq3btsmart/releases) and unzip it into `/config/custom_components/dbuezas_eq3btsmart` in your Home Assistant instance
 2. Restart _Home Assistant_
 
 ## Adding devices
@@ -102,18 +102,30 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
 - [x] Supports adding via config flow (UI)
 - [x] Fixes setting operation mode
 - [x] Allows to turn off by setting temp to 4.5°
-- [x] Retries (10 times) when you change a thermostat attribute.
 - ~~[x] Push instead of Pull. It updates on bluetooth advertisement instead of polling every x minutes (seems to generate less unsuccessful tries)~~
-- [x] Connections are persistent (this may or may not reduce the battery life, but it makes the thermostats more responsive)
 - [x] Fully uses asyncio (less resource intensive)
-- [x] `Current Temperature` updates immediately, regardless of when the bluetooth connection is made. The component will apply the change as soon as it can connect with the device.
+- [x] A new target shows at once in Home Assistant, while the connection is made.
 - [x] Service to fetch heating schedules and serial inside the thermostat
 - [x] Only one concurrent request per thermostat
 - [x] Service to set the heating schedules
 - ~~[ ] Support for installing via yaml~~
 - ~~[ ] Support pairing while adding entity~~
 - [x] All features of the thermostat are exposed as entities
-- [x] Bluetooth adapter, scan interval, etc are configurable.
+- [x] The Bluetooth adapter is configurable.
+
+### Version 7
+
+- With the 2.0x firmware, the state comes from the thermostat's BTHome broadcast (install the
+  BTHome integration and enable its sensors for the thermostat). A change made on the thermostat
+  shows at once, with no connection. The thermostat is read once a day as a fallback.
+- With the stock firmware, there is no broadcast: the thermostat is read every 10 minutes.
+- Current temperature: the external sensor if one is set in the options; else the room
+  temperature from BTHome; else (stock firmware) the target the thermostat reports, as in
+  Home Assistant's own eq3btsmart.
+- A command is tried once: Home Assistant's Bluetooth stack already retries the connection.
+- The link closes 5 s after the last request, so a burst of changes shares one connection.
+- Removed options: scan interval, what to show as current and target temperature, keep the
+  connection open. Removed entity: Retries. They are dropped from existing entries.
 
 ### Previous Art
 

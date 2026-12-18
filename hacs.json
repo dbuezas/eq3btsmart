@@ -1,5 +1,7 @@
 {
   "name": "dbuezas_eq3btsmart",
   "homeassistant": "2023.1.1",
-  "render_readme": true
+  "render_readme": true,
+  "zip_release": true,
+  "filename": "dbuezas_eq3btsmart.zip"
 }
