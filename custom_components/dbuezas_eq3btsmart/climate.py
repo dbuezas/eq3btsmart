@@ -122,7 +122,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         self._attr_should_poll = False
 
         _LOGGER.debug(
-            "[%s] created climate entity %s, %s, %s",
+            "[%s] created climate entity, external temperature sensor: %s",
             self.name,
             conf_external_temp_sensor,
         )

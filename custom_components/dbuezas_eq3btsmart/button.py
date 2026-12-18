@@ -130,7 +130,7 @@ class FetchScheduleButton(Base):
         for x in range(0, 7):
             await self._thermostat.async_query_schedule(x)
         _LOGGER.debug(
-            "[%s] schedule (day %s): %s",
+            "[%s] schedule: %s",
             self._thermostat.name,
             self._thermostat.schedule,
         )
