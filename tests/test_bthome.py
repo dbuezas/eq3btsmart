@@ -295,3 +295,14 @@ async def test_schedule_with_all_six_switch_points(hass, valve):
     assert valve.commands[-1] == schedule_frame(
         2, (15, 360), (16, 540), (17, 720), (18, 1020), (19, 1410), (20, 1430), (21, 1440)
     )
+
+
+async def test_schedule_for_all_entities_skips_the_fetch_button(hass, valve):
+    # A call aimed at a device already skips "Fetch", a diagnostic entity; "all" does not.
+    await setup_trv(hass, conf_debug_mode=True)
+    assert hass.states.get("button.trv_fetch")
+    await hass.services.async_call(
+        DOMAIN, "set_schedule", {"entity_id": "all", "days": ["mon"], "target_temp_0": 17},
+        blocking=True,
+    )
+    assert valve.commands[-1] == schedule_frame(2, *[(17, 1440)] * 7)

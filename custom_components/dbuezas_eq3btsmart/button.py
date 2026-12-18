@@ -65,6 +65,9 @@ SCHEDULE_SCHEMA = {
     vol.Optional("target_temp_6"): EQ3_TEMPERATURE,
 }
 
+# Only the schedule button takes set_schedule: a call aimed at the device skips the other buttons.
+SCHEDULE_FEATURE = 1
+
 SET_SCHEDULE_SCHEMA = vol.All(
     cv.make_entity_service_schema(SCHEDULE_SCHEMA),
     times_and_temps_schema,
@@ -92,6 +95,7 @@ async def async_setup_entry(
         "set_schedule",
         SET_SCHEDULE_SCHEMA,  # type: ignore
         "set_schedule",
+        required_features=[SCHEDULE_FEATURE],
     )
 
 
@@ -117,6 +121,8 @@ class Base(EQ3Entity, ButtonEntity):
 
 
 class FetchScheduleButton(Base):
+    _attr_supported_features = SCHEDULE_FEATURE
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Fetch Schedule"
