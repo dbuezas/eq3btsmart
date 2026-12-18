@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
 
 from homeassistant.components.climate import ClimateEntity, HVACMode
 from homeassistant.components.climate.const import (
@@ -42,7 +41,6 @@ from .python_eq3bt.eq3bt.eq3btsmart import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-OFF_RETRY = timedelta(minutes=2)
 
 
 async def async_setup_entry(
@@ -199,21 +197,17 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         self.async_schedule_update_ha_state()
 
         try:
-            await self.async_set_temperature_now()
+            await self._thermostat.async_set_target_temperature(temperature)
         except Exception:
-            # Not left pending for the next poll, which could undo a change made on the thermostat:
-            # show what the thermostat reports. This also drops an earlier failed "off", which this
-            # newer request replaced.
-            self._target_temperature_to_set = self._thermostat.target_temperature
-            self._is_setting_temperature = False
-            self.async_schedule_update_ha_state()
+            self._drop_pending()
             raise
-
-    async def async_set_temperature_now(self):
-        await self._thermostat.async_set_target_temperature(
-            self._target_temperature_to_set
-        )
         self._is_setting_temperature = False
+
+    def _drop_pending(self) -> None:
+        """After a failed command: show what the thermostat reports. Nothing is retried."""
+        self._target_temperature_to_set = self._thermostat.target_temperature
+        self._is_setting_temperature = False
+        self.async_schedule_update_ha_state()
 
     @property
     def hvac_mode(self):
@@ -236,18 +230,8 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         try:
             await self._thermostat.async_set_mode(HA_TO_EQ_HVAC[hvac_mode])
         except Exception:
-            if self._is_setting_temperature:
-                # Still pending for the next poll, which can be hours away: try once, sooner.
-                self.async_on_remove(
-                    async_call_later(self.hass, OFF_RETRY, self._async_retry_off)
-                )
+            self._drop_pending()
             raise
-
-    async def _async_retry_off(self, now):
-        if self._is_setting_temperature:
-            await self.async_scan()
-            self._is_setting_temperature = False
-            self._on_updated()
 
     @property
     def preset_mode(self):
@@ -318,8 +302,6 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         """Update the data from the thermostat."""
         try:
             await self._thermostat.async_update()
-            if self._is_setting_temperature:
-                await self.async_set_temperature_now()
         except Exception as ex:
             self._thermostat.handle_read_failed()
             _LOGGER.error(

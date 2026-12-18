@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
+from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import BleakConnection
 import pytest
 from bleak.backends.device import BLEDevice
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
@@ -139,24 +140,16 @@ async def after_two_minutes(hass):
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-async def test_failed_off_is_retried_once(hass, valve):
+async def test_failed_off_shows_the_reported_target_and_is_not_retried(hass, valve):
     await fail_off(hass, valve)
-    valve.reachable = True
-    await after_two_minutes(hass)
-    assert valve.target == 4.5
-    assert hass.states.get(CLIMATE).state == "off"
-
-
-async def test_off_is_dropped_after_the_retry(hass, valve):
-    await fail_off(hass, valve)
-    await after_two_minutes(hass)
     assert hass.states.get(CLIMATE).attributes["temperature"] == 20
-    valve.reachable, valve.target = True, 22
-    await broadcast(hass, numbers(12, 22, 50))
+    valve.reachable = True
+    commands = len(valve.commands)
+    await after_two_minutes(hass)
     await hass.data["climate"].get_entity(CLIMATE).async_scan()
     await hass.async_block_till_done()
-    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
-    assert valve.target == 22
+    assert [c[0] for c in valve.commands[commands:]] == [0x03]  # only the read
+    assert valve.target == 20
 
 
 async def test_new_command_replaces_the_failed_off(hass, valve):
@@ -365,3 +358,17 @@ async def test_firmware_version_on_the_device(hass, valve, caplog):
     device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert [d.sw_version for d in device] == ["202"]
     assert "deprecated" not in caplog.text
+
+
+async def test_a_failed_request_is_tried_once(hass):
+    conn = BleakConnection(MAC, "TRV", "AUTO", stay_connected=True, hass=hass, callback=None)
+    tries = []
+
+    async def unreachable():
+        tries.append(1)
+        raise Exception("Device not found")
+
+    with patch.object(conn, "async_get_connection", unreachable):
+        with pytest.raises(Exception, match="Device not found"):
+            await conn.async_make_request(bytes([0x03]))
+    assert len(tries) == 1

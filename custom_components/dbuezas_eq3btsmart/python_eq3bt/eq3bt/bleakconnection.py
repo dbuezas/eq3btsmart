@@ -20,8 +20,6 @@ from typing import cast
 from bleak.backends.device import BLEDevice
 
 REQUEST_TIMEOUT = 5
-RETRY_BACK_OFF_FACTOR = 0.25
-RETRIES = 14
 # TEST (eq3-firmware-mod HA205): with "stay connected" off, keep the link this many seconds after the
 # last request, then disconnect -- so a burst of changes shares one connect, and an idle thermostat
 # holds no link (a held link halves the advert rate a scanner receives, FINDINGS.md).
@@ -29,7 +27,7 @@ IDLE_DISCONNECT = 10
 # TEST (eq3-firmware-mod HA194): a request refused with one of these right after a connect means the
 # client wrote a handle the thermostat no longer has -- the attribute table Home Assistant (and an
 # ESPHome proxy, in its flash) saved before the thermostat's firmware changed. The saved table is
-# cleared and the retry connects with a fresh discovery.
+# cleared, so the next request connects with a fresh discovery.
 STALE_LAYOUT_ERRORS = ("Invalid handle", "Illegal parameter", "ATT error: 0x01")
 
 # Handles in linux and BTProxy are off by 1. Using UUIDs instead for consistency
@@ -68,7 +66,6 @@ class BleakConnection:
         self._conn: BleakClient | None = None
         self._ble_device: BLEDevice | None = None
         self._connection_callbacks = []
-        self.retries = 0
         self._round_robin = 0
         self._idle_handle = None  # TEST HA205: pending idle disconnect
 
@@ -210,14 +207,13 @@ class BleakConnection:
                 handle.uuid,
             )
 
-    async def async_make_request(self, value, retries=RETRIES):
+    async def async_make_request(self, value):
         """Write a GATT Command with callback - not utf-8."""
         async with self._lock:  # only one concurrent request per thermostat
             self._cancel_idle()
             try:
-                await self._async_make_request_try(value, retries)
+                await self._async_make_request_once(value)
             finally:
-                self.retries = 0
                 if not self._stay_connected and not self._terminate_event.is_set():
                     self._arm_idle()  # TEST HA205: disconnect after IDLE_DISCONNECT s of quiet
                 self._on_connection_event()
@@ -245,44 +241,26 @@ class BleakConnection:
             cleared,
         )
 
-    async def _async_make_request_try(self, value, retries):
-        self.retries = 0
-        cache_cleared = False
-        while True:
-            self.retries += 1
-            self._on_connection_event()
-            try:
-                await self.throw_if_terminating()
-                conn = await self.async_get_connection()
-                self._notify_event.clear()
-                if value != "ONLY CONNECT":
-                    if getattr(self, '_notify_conn', None) is not conn:   # TEST HA191: once per link
-                        await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
-                        self._notify_conn = conn
-                    await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
-                    await asyncio.wait_for(
-                        self._notify_event.wait(), REQUEST_TIMEOUT
-                    )
-                    # TEST HA205: no disconnect here any more -- async_make_request arms the idle timer
-                return
-            except Exception as ex:
-                await self.throw_if_terminating()
-                # TEST HA194: once per request, and while the link is still up (see the method).
-                if not cache_cleared and any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
-                    cache_cleared = True
-                    await self._async_clear_gatt_cache()
-                # TEST HA205: a failed request must not leave a half-working link that the next try
-                # (and every later poll) would reuse; drop it so the retry connects afresh.
-                await self._async_drop_link()
-                _LOGGER.debug(
-                    "[%s] Broken connection [retry %s/%s]: %s",
-                    self._name,
-                    self.retries,
-                    retries,
-                    ex,
-                    exc_info=True,
-                )
-                self._round_robin = self._round_robin + 1
-                if self.retries >= retries:
-                    raise ex
-                await asyncio.sleep(RETRY_BACK_OFF_FACTOR * self.retries)
+    async def _async_make_request_once(self, value):
+        """One try. Home Assistant's Bluetooth stack already retries the connection itself."""
+        try:
+            await self.throw_if_terminating()
+            conn = await self.async_get_connection()
+            self._notify_event.clear()
+            if value != "ONLY CONNECT":
+                if getattr(self, "_notify_conn", None) is not conn:  # once per link
+                    await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
+                    self._notify_conn = conn
+                await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
+                await asyncio.wait_for(self._notify_event.wait(), REQUEST_TIMEOUT)
+        except Exception as ex:
+            await self.throw_if_terminating()
+            # While the link is still up (see the method).
+            if any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
+                await self._async_clear_gatt_cache()
+            # A failed request must not leave a half-working link that the next request would reuse.
+            await self._async_drop_link()
+            # With several local adapters, the next request uses the next one.
+            self._round_robin += 1
+            _LOGGER.debug("[%s] request failed: %s", self._name, ex, exc_info=True)
+            raise

@@ -37,7 +37,6 @@ async def async_setup_entry(
         new_devices = [
             SignalStrengthSensor(eq3),
             MacSensor(eq3),
-            RetriesSensor(eq3),
             PathSensor(eq3),
         ]
         async_add_entities(new_devices)
@@ -166,19 +165,6 @@ class MacSensor(Base):
     @property
     def state(self):
         return self._thermostat.mac
-
-
-class RetriesSensor(Base):
-    _always_available = True
-
-    def __init__(self, _thermostat: Thermostat):
-        super().__init__(_thermostat)
-        self._attr_name = "Retries"
-        self._attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    @property
-    def state(self):
-        return self._thermostat._conn.retries
 
 
 class PathSensor(Base):
