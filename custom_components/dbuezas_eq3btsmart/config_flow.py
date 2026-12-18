@@ -12,19 +12,13 @@ from homeassistant.helpers.selector import selector
 
 from .const import (
     CONF_ADAPTER,
-    CONF_CURRENT_TEMP_SELECTOR,
     CONF_EXTERNAL_TEMP_SENSOR,
     CONF_STAY_CONNECTED,
     CONF_DEBUG_MODE,
-    CONF_TARGET_TEMP_SELECTOR,
-    DEFAULT_TARGET_TEMP_SELECTOR,
     Adapter,
-    CurrentTemperatureSelector,
     DEFAULT_ADAPTER,
-    DEFAULT_CURRENT_TEMP_SELECTOR,
     DEFAULT_STAY_CONNECTED,
     DOMAIN,
-    TargetTemperatureSelector,
 )
 import logging
 
@@ -138,70 +132,6 @@ class OptionsFlowHandler(OptionsFlow):
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_CURRENT_TEMP_SELECTOR,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_CURRENT_TEMP_SELECTOR,
-                                DEFAULT_CURRENT_TEMP_SELECTOR,
-                            )
-                        },
-                    ): selector(
-                        {
-                            "select": {
-                                "options": [
-                                    {
-                                        "label": "nothing",
-                                        "value": CurrentTemperatureSelector.NOTHING,
-                                    },
-                                    {
-                                        "label": "target temperature to be set (fast)",
-                                        "value": CurrentTemperatureSelector.UI,
-                                    },
-                                    {
-                                        "label": "target temperature in device",
-                                        "value": CurrentTemperatureSelector.DEVICE,
-                                    },
-                                    {
-                                        "label": "valve based calculation",
-                                        "value": CurrentTemperatureSelector.VALVE,
-                                    },
-                                    {
-                                        "label": "external entity",
-                                        "value": CurrentTemperatureSelector.ENTITY,
-                                    },
-                                    {
-                                        "label": "room temperature from BTHome (firmware 2.0x)",
-                                        "value": CurrentTemperatureSelector.ROOM,
-                                    },
-                                ],
-                            }
-                        }
-                    ),
-                    vol.Required(
-                        CONF_TARGET_TEMP_SELECTOR,
-                        description={
-                            "suggested_value": self.config_entry.options.get(
-                                CONF_TARGET_TEMP_SELECTOR,
-                                DEFAULT_TARGET_TEMP_SELECTOR,
-                            )
-                        },
-                    ): selector(
-                        {
-                            "select": {
-                                "options": [
-                                    {
-                                        "label": "target temperature to be set (fast)",
-                                        "value": TargetTemperatureSelector.TARGET,
-                                    },
-                                    {
-                                        "label": "target temperature in device",
-                                        "value": TargetTemperatureSelector.LAST_REPORTED,
-                                    },
-                                ],
-                            }
-                        }
-                    ),
                     vol.Optional(
                         CONF_EXTERNAL_TEMP_SENSOR,
                         description={

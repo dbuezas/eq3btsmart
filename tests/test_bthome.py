@@ -90,7 +90,6 @@ async def setup_trv(hass, bthome=True, **options):
     if bthome:
         await setup(hass, "bthome")
         await broadcast(hass, numbers(11, 20, 50), flags())
-    options = {"conf_current_temp_selector": "ROOM", **options}
     return await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC}, options=options)
 
 
@@ -350,3 +349,12 @@ async def test_failed_temperature_after_a_failed_off_shows_the_reported_target(h
     await after_two_minutes(hass)
     assert len(valve.commands) == commands
     assert valve.target == 20
+
+
+async def test_current_temperature_from_an_external_sensor(hass, valve):
+    hass.states.async_set("sensor.room", "19.5")
+    await setup_trv(hass, conf_external_temp_sensor="sensor.room")
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] == 19.5
+    hass.states.async_set("sensor.room", "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] is None

@@ -26,18 +26,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .const import (
-    CONF_CURRENT_TEMP_SELECTOR,
     CONF_EXTERNAL_TEMP_SENSOR,
-    CONF_TARGET_TEMP_SELECTOR,
-    DEFAULT_CURRENT_TEMP_SELECTOR,
-    DEFAULT_TARGET_TEMP_SELECTOR,
     DOMAIN,
     EQ_TO_HA_HVAC,
     SCAN_INTERVAL,
     HA_TO_EQ_HVAC,
-    CurrentTemperatureSelector,
     Preset,
-    TargetTemperatureSelector,
 )
 from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import (
@@ -62,12 +56,6 @@ async def async_setup_entry(
     new_entities = [
         EQ3Climate(
             thermostat=eq3,
-            conf_current_temp_selector=config_entry.options.get(
-                CONF_CURRENT_TEMP_SELECTOR, DEFAULT_CURRENT_TEMP_SELECTOR
-            ),
-            conf_target_temp_selector=config_entry.options.get(
-                CONF_TARGET_TEMP_SELECTOR, DEFAULT_TARGET_TEMP_SELECTOR
-            ),
             conf_external_temp_sensor=config_entry.options.get(
                 CONF_EXTERNAL_TEMP_SENSOR, ""
             ),
@@ -87,14 +75,10 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     def __init__(
         self,
         thermostat: Thermostat,
-        conf_current_temp_selector: CurrentTemperatureSelector,
-        conf_target_temp_selector: TargetTemperatureSelector,
         conf_external_temp_sensor: str,
     ):
         """Initialize the thermostat."""
         self._thermostat = thermostat
-        self._conf_current_temp_selector = conf_current_temp_selector
-        self._conf_target_temp_selector = conf_target_temp_selector
         self._conf_external_temp_sensor = conf_external_temp_sensor
         self._target_temperature_to_set = None
         self._is_setting_temperature = False
@@ -124,13 +108,8 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         asyncio.get_event_loop().create_task(self._async_scan_loop())
-        # TEST (eq3-firmware-mod HA205): follow the external room sensor live. Without this the
-        # card's current temperature changed only when the thermostat itself updated -- once per
-        # poll, so up to an hour stale at a 60 min scan interval.
-        if (
-            self._conf_current_temp_selector == CurrentTemperatureSelector.ENTITY
-            and self._conf_external_temp_sensor
-        ):
+        # Follow the external sensor live, not only when the thermostat itself changes.
+        if self._conf_external_temp_sensor:
             self.async_on_remove(
                 async_track_state_change_event(
                     self.hass, [self._conf_external_temp_sensor], self._on_external_temp
@@ -175,36 +154,20 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
 
     @property
     def current_temperature(self):
-        """Can not report temperature, so return target_temperature."""
-        if self._conf_current_temp_selector == CurrentTemperatureSelector.NOTHING:
-            return None
-        if self._conf_current_temp_selector == CurrentTemperatureSelector.VALVE:
-            if self._thermostat.valve_state is None:
-                return None
-            valve: int = self._thermostat.valve_state
-            return (1 - valve / 100) * 2 + self._thermostat.target_temperature - 2
-        if self._conf_current_temp_selector == CurrentTemperatureSelector.UI:
-            return self._target_temperature_to_set
-        if self._conf_current_temp_selector == CurrentTemperatureSelector.DEVICE:
-            return self._thermostat.target_temperature
-        if self._conf_current_temp_selector == CurrentTemperatureSelector.ROOM:
+        """The external sensor's temperature if one is set, else the thermostat's own."""
+        if not self._conf_external_temp_sensor:
             return self._thermostat.room_temperature
-        if self._conf_current_temp_selector == CurrentTemperatureSelector.ENTITY:
-            state = self.hass.states.get(self._conf_external_temp_sensor)
-            if state is not None:
-                try:
-                    return float(state.state)
-                except ValueError:
-                    pass
+        state = self.hass.states.get(self._conf_external_temp_sensor)
+        try:
+            return float(state.state) if state else None
+        except ValueError:
+            return None
 
     @property
     def target_temperature(self):
         """Return the temperature we try to reach."""
-        match self._conf_target_temp_selector:
-            case TargetTemperatureSelector.TARGET:
-                return self._target_temperature_to_set
-            case TargetTemperatureSelector.LAST_REPORTED:
-                return self._thermostat.target_temperature
+        # What was asked for shows at once, until the thermostat reports it.
+        return self._target_temperature_to_set
 
     async def async_set_temperature(self, **kwargs):
         """Set new target temperature."""
