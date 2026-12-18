@@ -242,10 +242,12 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
 
         try:
             await self.async_set_temperature_now()
-        except Exception as ex:
-            _LOGGER.error(f"[{self._thermostat.name}] Failed setting temperature: {ex}")
+        except Exception:
+            # Not left pending for the next poll, which could undo a change made on the thermostat.
             self._target_temperature_to_set = previous_temperature
+            self._is_setting_temperature = False
             self.async_schedule_update_ha_state()
+            raise
 
     async def async_set_temperature_now(self):
         await self._thermostat.async_set_target_temperature(

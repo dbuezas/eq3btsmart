@@ -246,3 +246,19 @@ async def test_signal_strength_from_the_last_advertisement(hass, valve):
     await broadcast(hass, numbers(12, 20, 50), rssi=-71)
     await after_two_minutes(hass)
     assert hass.states.get("sensor.trv_signal_strength").state == "-71"
+
+
+async def test_failed_temperature_raises_and_is_not_retried(hass, valve):
+    # Stock firmware: the next read is the next poll, which must not send the old target back.
+    await setup_trv(hass, bthome=False)
+    climate = hass.data["climate"].get_entity(CLIMATE)
+    await climate.async_scan()
+    valve.reachable = False
+    with pytest.raises(Exception, match="Device not found"):
+        await call(hass, "set_temperature", temperature=23)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 20
+    valve.reachable, valve.target = True, 22  # changed on the wheel meanwhile
+    await climate.async_scan()
+    await hass.async_block_till_done()
+    assert valve.target == 22
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
