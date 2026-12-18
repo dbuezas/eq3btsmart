@@ -1,5 +1,3 @@
-import datetime
-
 from .python_eq3bt.eq3bt.structures import (
     HOUR_24_PLACEHOLDER,
 )
@@ -137,20 +135,24 @@ class FetchScheduleButton(Base):
 
     async def set_schedule(self, **kwargs) -> None:
         _LOGGER.debug("[%s] set_schedule (day %s)", self._thermostat.name, kwargs)
+        # The schema checked that the switch points are consecutive and in order. A day is always
+        # seven slots: the switch points, then the last period, which runs to 24:00 and is
+        # repeated to fill the slots that are left (PROTOCOL.md, "The weekly schedule").
+        hours = []
+        while f"next_change_at_{len(hours)}" in kwargs:
+            i = len(hours)
+            hours.append(
+                {
+                    "target_temp": kwargs[f"target_temp_{i}"],
+                    "next_change_at": kwargs[f"next_change_at_{i}"],
+                }
+            )
+        last = {
+            "target_temp": kwargs[f"target_temp_{len(hours)}"],
+            "next_change_at": HOUR_24_PLACEHOLDER,
+        }
+        hours += [last] * (7 - len(hours))
         for day in kwargs["days"]:
-            times = [
-                kwargs.get(f"next_change_at_{i}", datetime.time(0, 0)) for i in range(6)
-            ]
-            times[times.index(datetime.time(0, 0))] = HOUR_24_PLACEHOLDER
-            temps = [kwargs.get(f"target_temp_{i}", 0) for i in range(7)]
-            hours = []
-            for i in range(0, 6):
-                hours.append(
-                    {
-                        "target_temp": temps[i],
-                        "next_change_at": times[i],
-                    }
-                )
             await self._thermostat.async_set_schedule(day=day, hours=hours)
 
     @property

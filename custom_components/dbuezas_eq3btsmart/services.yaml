@@ -111,7 +111,7 @@ set_schedule:
       selector: *temp_selector
     next_change_at_4: 
       name: Until
-      default: "23:00:00"
+      default: "23:30:00"
       selector: *time_selector
     
     target_temp_5:
@@ -120,7 +120,7 @@ set_schedule:
       selector: *temp_selector
     next_change_at_5: 
       name: Until
-      default: "23:00:00"
+      default: "23:50:00"
       selector: *time_selector
 
     target_temp_6:

@@ -262,3 +262,36 @@ async def test_failed_temperature_raises_and_is_not_retried(hass, valve):
     await hass.async_block_till_done()
     assert valve.target == 22
     assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+
+
+def schedule_frame(day, *pairs):
+    """`10 <day> <temp×2, minutes÷10> × 7`, as PROTOCOL.md writes it."""
+    return bytes([0x10, day] + [b for temp, until in pairs for b in (int(temp * 2), until // 10)])
+
+
+async def set_schedule(hass, **data):
+    await hass.services.async_call(
+        DOMAIN, "set_schedule", {"entity_id": "button.trv_fetch_schedule", "days": ["mon"], **data},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+
+async def test_schedule_fills_the_day_with_its_last_period(hass, valve):
+    await setup_trv(hass)
+    await set_schedule(
+        hass, target_temp_0=17, next_change_at_0="06:00", target_temp_1=21, next_change_at_1="09:00",
+        target_temp_2=18,
+    )
+    assert valve.commands[-1] == schedule_frame(2, (17, 360), (21, 540), *[(18, 1440)] * 5)
+
+
+async def test_schedule_with_all_six_switch_points(hass, valve):
+    await setup_trv(hass)
+    times = ["06:00", "09:00", "12:00", "17:00", "23:30", "23:50"]
+    data = {f"next_change_at_{i}": t for i, t in enumerate(times)}
+    data.update({f"target_temp_{i}": 15 + i for i in range(7)})
+    await set_schedule(hass, **data)
+    assert valve.commands[-1] == schedule_frame(
+        2, (15, 360), (16, 540), (17, 720), (18, 1020), (19, 1410), (20, 1430), (21, 1440)
+    )
