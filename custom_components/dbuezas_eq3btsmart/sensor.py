@@ -76,11 +76,13 @@ class AwayEndSensor(Base):
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
         self._attr_name = "Away until"
-        self._attr_device_class = "date"
+        self._attr_device_class = SensorDeviceClass.TIMESTAMP
 
     @property
     def native_value(self):
-        return self._thermostat.away_end if self._thermostat.away else None
+        away_end = self._thermostat.away_end if self._thermostat.away else None
+        # The thermostat's clock is set from datetime.now(), this machine's local time.
+        return away_end.astimezone() if away_end else None
 
 
 class SignalStrengthSensor(Base):

@@ -1,6 +1,6 @@
 """Run from the repository root: pip install -r requirements_test.txt, then pytest."""
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
@@ -35,6 +35,8 @@ class Valve:
 
     target = 20.0
     reachable = True
+    mode = 0x21  # manual, locked
+    away = bytes(4)  # day, year - 2000, half hours, month: read only with the away flag (0x02)
 
     def __init__(self):
         self.commands = []
@@ -48,7 +50,7 @@ class Valve:
             return
         if value[0] == 0x41 or (value[0] == 0x40 and value[1] & 0x40):
             self.target = (value[1] & 0x3F) / 2
-        status = [2, 1, 0x21, 50, 4, int(self.target * 2), 0, 0, 0, 0, 24, 3, 42, 34, 7]
+        status = [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
         connection._callback(bytearray(status))
 
 
@@ -306,3 +308,12 @@ async def test_schedule_for_all_entities_skips_the_fetch_button(hass, valve):
         blocking=True,
     )
     assert valve.commands[-1] == schedule_frame(2, *[(17, 1440)] * 7)
+
+
+async def test_away_until_has_the_time_too(hass, valve):
+    await setup_trv(hass, bthome=False)
+    valve.mode, valve.away = 0x22, bytes([24, 26, 2 * 18 + 1, 12])  # 2026-12-24 18:30
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    expected = datetime(2026, 12, 24, 18, 30).astimezone()
+    assert hass.states.get("sensor.trv_away_until").state == expected.astimezone(UTC).isoformat()
