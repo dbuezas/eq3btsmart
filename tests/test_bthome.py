@@ -415,3 +415,21 @@ async def test_the_link_closes_after_a_few_idle_seconds(hass):
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
     await hass.async_block_till_done()
     assert not link.is_connected
+
+
+async def test_the_saved_gatt_layout_is_not_used(hass):
+    module = "custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection"
+    options = {}
+
+    async def establish(client_class, device, **kwargs):
+        options.update(kwargs)
+        raise Exception("no link")
+
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=None)
+    with (
+        patch(f"{module}.bluetooth.async_ble_device_from_address", return_value=BLEDevice(MAC, "TRV", {})),
+        patch(f"{module}.establish_connection", establish),
+        pytest.raises(Exception, match="no link"),
+    ):
+        await conn.async_get_connection()
+    assert options["use_services_cache"] is False

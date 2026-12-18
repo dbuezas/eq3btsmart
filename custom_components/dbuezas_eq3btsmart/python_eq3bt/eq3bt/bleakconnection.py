@@ -180,7 +180,8 @@ class BleakConnection:
             name=self._name,
             disconnected_callback=lambda client: self._on_connection_event(),
             max_attempts=CONNECT_ATTEMPTS,
-            use_services_cache=True,
+            # A saved GATT layout breaks the thermostat after a firmware update: always discover.
+            use_services_cache=False,
         )
 
         self._on_connection_event()
