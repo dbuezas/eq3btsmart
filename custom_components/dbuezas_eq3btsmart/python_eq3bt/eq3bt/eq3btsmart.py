@@ -16,7 +16,7 @@ from enum import IntEnum
 from construct import Byte
 
 from homeassistant.core import HomeAssistant
-from .structures import AwayDataAdapter, DeviceId, ModeFlags, Schedule, Status
+from .structures import AwayDataAdapter, DeviceId, Schedule, Status
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ class Thermostat:
         self.advertising: bool | None = None
         self._last_read_ok = False
         self.default_away_hours: float = 30 * 24
-        self.default_away_temp: float = 12
+        self.default_away_temp: float = EQ3BT_AWAY_TEMP
 
         from .bleakconnection import BleakConnection
 

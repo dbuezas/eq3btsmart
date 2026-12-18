@@ -1,6 +1,4 @@
-import datetime
 from typing import Any
-from setuptools.config.setupcfg import Target
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_MAC, CONF_NAME, CONF_SCAN_INTERVAL

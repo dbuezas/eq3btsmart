@@ -6,7 +6,6 @@ import asyncio
 import logging
 from datetime import timedelta
 
-import voluptuous as vol
 from homeassistant.components.climate import ClimateEntity, HVACMode
 from homeassistant.components.climate.const import (
     ATTR_HVAC_MODE,
@@ -17,13 +16,11 @@ from homeassistant.components.climate.const import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
-    CONF_MAC,
     CONF_SCAN_INTERVAL,
     PRECISION_TENTHS,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityPlatformState
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -53,7 +50,6 @@ from .python_eq3bt.eq3bt.eq3btsmart import (
 
 _LOGGER = logging.getLogger(__name__)
 OFF_RETRY = timedelta(minutes=2)
-DEVICE_SCHEMA = vol.Schema({vol.Required(CONF_MAC): cv.string})
 
 
 async def async_setup_entry(

@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 
 from homeassistant.components import bluetooth
