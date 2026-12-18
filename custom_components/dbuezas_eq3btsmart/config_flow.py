@@ -58,6 +58,8 @@ class EQ3ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors=errors,
             )
 
+        # Home Assistant's Bluetooth looks addresses up in upper case.
+        user_input[CONF_MAC] = user_input[CONF_MAC].upper()
         await self.async_set_unique_id(format_mac(user_input[CONF_MAC]))
         self._abort_if_unique_id_configured(updates=user_input)
         return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)

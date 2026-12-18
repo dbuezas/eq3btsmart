@@ -317,3 +317,11 @@ async def test_away_until_has_the_time_too(hass, valve):
     await hass.async_block_till_done()
     expected = datetime(2026, 12, 24, 18, 30).astimezone()
     assert hass.states.get("sensor.trv_away_until").state == expected.astimezone(UTC).isoformat()
+
+
+async def test_a_mac_typed_in_lower_case(hass, valve):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "TRV", "mac": MAC.lower()}
+    )
+    assert result["data"]["mac"] == MAC
