@@ -289,6 +289,7 @@ class BleakConnection:
         self._session, self._seq = nonce, 0
         self._reassembler.reset()
         self._sealed_conn = conn
+        _LOGGER.debug("[%s] encrypted channel open, no pairing needed", self._name)
 
     async def _async_sealed_write(self, conn, frame: bytes) -> None:
         try:
