@@ -9,6 +9,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
 from .bthome import async_follow_bthome, async_give_key_to_bthome, encryption_key
+from .services import async_register_services
 from .const import (
     CONF_ADAPTER,
     CONF_EXTERNAL_TEMP_SENSOR,
@@ -24,6 +25,8 @@ PLATFORMS = [
     Platform.SWITCH,
     Platform.BINARY_SENSOR,
     Platform.NUMBER,
+    Platform.SELECT,
+    Platform.TEXT,
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_follow_bthome(hass, entry, thermostat)
     async_give_key_to_bthome(hass, entry)
+    async_register_services(hass)
 
     return True
 

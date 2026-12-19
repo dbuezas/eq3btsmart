@@ -4,7 +4,8 @@ import logging
 import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import format_mac
-from .entity import EQ3Entity
+from .entity import EQ3ConfigEntity, EQ3Entity, async_add_on_custom_firmware
+from .python_eq3bt.eq3bt import settings as cfg
 from .python_eq3bt.eq3bt.eq3btsmart import (
     EQ3BT_MAX_TEMP,
     EQ3BT_OFF_TEMP,
@@ -16,6 +17,7 @@ from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ async def async_setup_entry(
         BoostSwitch(eq3),
     ]
     async_add_entities(new_devices)
+    async_add_on_custom_firmware(config_entry, eq3, async_add_entities, lambda: setting_switches(eq3))
     if debug_mode:
         new_devices = [ConnectionSwitch(eq3)]
         async_add_entities(new_devices)
@@ -130,3 +133,88 @@ class ConnectionSwitch(Base):
         if self._thermostat._conn._conn is None:
             return None
         return self._thermostat._conn._conn.is_connected
+
+
+# ---- the 2.0x firmware's settings -----------------------------------------------------------------
+
+
+class SettingSwitch(EQ3ConfigEntity, SwitchEntity):
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._set(False)
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._value()
+
+    async def _set(self, on: bool) -> None:
+        raise NotImplementedError
+
+
+class IdleScreen(SettingSwitch):
+    """One screen the display shows when idle; several take turns. Bit 4 of the mask is kept."""
+
+    def __init__(self, thermostat: Thermostat, name: str, bit: int) -> None:
+        super().__init__(thermostat, f"Idle screen: {name}")
+        self._bit = bit
+
+    def _value(self):
+        settings = self._thermostat.settings
+        return settings and bool(settings.screen_mask & self._bit)
+
+    async def _set(self, on: bool) -> None:
+        mask = self._thermostat.settings.screen_mask
+        mask = mask | self._bit if on else mask & ~self._bit
+        await self._thermostat.async_change_settings(screen_mask=mask)
+
+
+class SettingFlag(SettingSwitch):
+    def __init__(self, thermostat: Thermostat, name: str, field: str) -> None:
+        super().__init__(thermostat, name)
+        self._field = field
+
+    def _value(self):
+        settings = self._thermostat.settings
+        return settings and getattr(settings, self._field)
+
+    async def _set(self, on: bool) -> None:
+        await self._thermostat.async_change_settings(**{self._field: on})
+
+
+class PinGate(SettingSwitch):
+    """Ask for the pairing PIN before anything can be read or written (cmd 1D 02).
+
+    The broadcast's own switch (1D 01) is not offered: this integration reads the thermostat from
+    the broadcast, and without it every entity would show as unavailable.
+    """
+
+    def __init__(self, thermostat: Thermostat) -> None:
+        super().__init__(thermostat, "Ask for a pairing PIN")
+
+    def _value(self):
+        access = self._thermostat.access
+        return access and access.pin_gate_on
+
+    async def _set(self, on: bool) -> None:
+        # The gate shuts the plain channel at once, this link included: without the encrypted
+        # channel this integration would lock itself out (PROTOCOL.md, "1D 02 01 gates the link").
+        if on and not self._thermostat.encrypted:
+            raise HomeAssistantError(
+                "Turning the pairing PIN on would lock this integration out of the thermostat. "
+                "Set its encryption key in this integration's options first."
+            )
+        await self._thermostat.async_set_bluetooth(cfg.BLUETOOTH_PIN_GATE, on)
+
+
+def setting_switches(eq3: Thermostat) -> list:
+    return [
+        IdleScreen(eq3, "target", cfg.SCREEN_TARGET),
+        IdleScreen(eq3, "room temperature", cfg.SCREEN_ROOM),
+        IdleScreen(eq3, "clock", cfg.SCREEN_CLOCK),
+        IdleScreen(eq3, "valve", cfg.SCREEN_VALVE),
+        SettingFlag(eq3, "Window auto-detect", "window_autodetect"),
+        SettingFlag(eq3, "Skip descaling on low battery", "descale_battery_skip"),
+        PinGate(eq3),
+    ]

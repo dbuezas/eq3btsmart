@@ -7,7 +7,7 @@ import logging
 import voluptuous as vol
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import format_mac
-from .entity import EQ3Entity
+from .entity import EQ3ConfigEntity, EQ3Entity, async_add_on_custom_firmware
 from .python_eq3bt.eq3bt.eq3btsmart import EQ3BT_MAX_TEMP, EQ3BT_MIN_TEMP, Thermostat
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.button import ButtonEntity
@@ -84,6 +84,7 @@ async def async_setup_entry(
     debug_mode = config_entry.options.get(CONF_DEBUG_MODE, False)
     new_devices = [FetchScheduleButton(eq3)]
     async_add_entities(new_devices)
+    async_add_on_custom_firmware(config_entry, eq3, async_add_entities, lambda: [FindMeButton(eq3)])
 
     if debug_mode:
         new_devices = [FetchButton(eq3)]
@@ -185,3 +186,16 @@ class FetchButton(Base):
 
     async def async_press(self) -> None:
         await self._thermostat.async_update()
+
+
+class FindMeButton(EQ3ConfigEntity, ButtonEntity):
+    """Play the trill on the valve motor, about a second, to find which radiator this is."""
+
+    def __init__(self, thermostat: Thermostat) -> None:
+        super().__init__(thermostat, "Find me")
+
+    def _value(self):
+        return True
+
+    async def async_press(self) -> None:
+        await self._thermostat.async_play_sound(1)

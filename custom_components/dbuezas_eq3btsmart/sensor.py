@@ -9,7 +9,7 @@ from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_DEBUG_MODE, DOMAIN, SCAN_INTERVAL
+from .const import CONF_DEBUG_MODE, DOMAIN
 from .entity import EQ3Entity
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
@@ -126,30 +126,20 @@ class FirmwareVersionSensor(Base):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self.platform.config_entry.async_create_background_task(
-            self.hass, self.fetch_serial(), f"{DOMAIN} serial {self.entity_id}"
-        )
+        self._sync_device_version()  # the first scan may have asked before this was added
 
-    async def fetch_serial(self):
-        await self._thermostat.async_wait_until_seen(SCAN_INTERVAL.total_seconds())
-        try:
-            await self._thermostat.async_query_id()
-        except Exception as e:
-            _LOGGER.error(f"[{self._thermostat.name}] Error fetching serial number: {e}")
-            return
+    def _on_updated(self) -> None:
+        self._sync_device_version()
+        super()._on_updated()
 
-        # The device this entity belongs to; async_get_device is deprecated.
-        if self.registry_entry and self.registry_entry.device_id:
-            dr.async_get(self.hass).async_update_device(
-                self.registry_entry.device_id, sw_version=self._thermostat.firmware_version
-            )
-
-        _LOGGER.debug(
-            "[%s] firmware: %s serial: %s",
-            self._thermostat.name,
-            self._thermostat.firmware_version,
-            self._thermostat.device_serial,
-        )
+    def _sync_device_version(self) -> None:
+        # The climate entity's scan asks for the version; the device page shows it too.
+        version = self._thermostat.firmware_version
+        entry = self.registry_entry
+        if version and entry and entry.device_id:
+            device = dr.async_get(self.hass).async_get(entry.device_id)
+            if device and device.sw_version != version:
+                dr.async_get(self.hass).async_update_device(entry.device_id, sw_version=version)
 
     @property
     def state(self):

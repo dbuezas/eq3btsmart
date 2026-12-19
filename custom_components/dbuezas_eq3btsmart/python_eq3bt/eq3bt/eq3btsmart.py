@@ -10,12 +10,15 @@ Schedule needs to be requested with query_schedule() before accessing for simila
 import codecs
 import logging
 import struct
+from dataclasses import replace
 from datetime import datetime, timedelta
 from enum import IntEnum
 
 from construct import Byte
 
 from homeassistant.core import HomeAssistant
+from . import settings as cfg
+from .settings import Access, Name, Settings
 from .structures import AwayDataAdapter, DeviceId, Schedule, Status
 
 _LOGGER = logging.getLogger(__name__)
@@ -88,6 +91,11 @@ class Thermostat:
         self._last_read_ok = False
         self.default_away_hours: float = 30 * 24
         self.default_away_temp: float = EQ3BT_AWAY_TEMP
+        # The 2.0x firmware's settings, each as the thermostat last answered (None until read).
+        self.settings: Settings | None = None
+        self.access: Access | None = None
+        self.adv_interval: int | None = None
+        self.adv_name: Name | None = None
 
         from .bleakconnection import BleakConnection
 
@@ -189,7 +197,24 @@ class Thermostat:
             parsed = self.parse_schedule(data)
             self._schedule[parsed.day] = parsed
 
-        elif data[0] == PROP_ID_RETURN:
+        elif cfg.is_tagged(data, cfg.READ_SETTINGS) and len(data) >= 15:
+            self.settings = Settings.parse(data)
+        elif cfg.is_tagged(data, cfg.ADV_INTERVAL) and 1 <= data[2] <= 3:
+            self.adv_interval = data[2]
+        elif data[0] == cfg.KEY and len(data) >= 13 and data[1] in (1, 2):
+            self.access = Access.parse(data)
+        elif data[0] == cfg.NAME and len(data) >= 4:
+            self.adv_name = Name.parse(data)
+
+        # 01 <version> 00 00 <serial>. A 2.0x answer also starts with 01 and is padded with zeros to
+        # the same 15 bytes (PROTOCOL.md, "What comes back"); the serial is text, never zero.
+        elif (
+            data[0] == PROP_ID_RETURN
+            and len(data) >= 5
+            and data[2] == 0
+            and data[3] == 0
+            and data[4] >= 0x30
+        ):
             self._device_data = DeviceId.parse(data)
             _LOGGER.debug("[%s] Parsed device data: %s", self.name, self._device_data)
 
@@ -485,6 +510,74 @@ class Thermostat:
         """Activates the comfort temperature."""
         value = struct.pack("B", PROP_ECO)
         await self._conn.async_make_request(value)
+
+    # ---- the 2.0x firmware's settings -------------------------------------------------------------
+
+    @property
+    def custom_firmware(self) -> bool | None:
+        """True on the 2.0x firmware, False on eQ-3's, None until asked."""
+        return self._device_data.version >= 200 if self._device_data else None
+
+    async def async_read_config(self):
+        """Ask which firmware it runs, once, and on 2.0x read every setting."""
+        if self._device_data is None:
+            await self.async_query_id()
+        if not self.custom_firmware:
+            return
+        await self._conn.async_make_request(bytes([cfg.READ_SETTINGS]))
+        await self._conn.async_make_request(cfg.set_adv_interval(0))  # 0 only reads it
+        # Answered by the radio: a thermostat whose radio is still eQ-3's does not answer them.
+        for command in (cfg.READ_KEY, cfg.READ_NAME):
+            try:
+                await self._conn.async_make_request(command)
+            except Exception as ex:  # noqa: BLE001
+                _LOGGER.debug("[%s] the radio did not answer %s: %s", self.name, command.hex(), ex)
+
+    async def async_change_settings(self, **changes):
+        """Change some of the 2.0x settings; the commands that carry two values send both."""
+        if self.settings is None:
+            raise Exception("the settings of this thermostat have not been read yet")
+        now, new = self.settings, replace(self.settings, **changes)
+        commands = []
+        if (now.boost_minutes, now.boost_percent) != (new.boost_minutes, new.boost_percent):
+            commands.append(cfg.set_boost(new.boost_minutes, new.boost_percent))
+        if (now.screen_mask, now.screen_seconds) != (new.screen_mask, new.screen_seconds):
+            commands.append(cfg.set_screen(new.screen_mask, new.screen_seconds))
+        if now.contrast != new.contrast:
+            commands.append(cfg.set_contrast(new.contrast))
+        if now.window_autodetect != new.window_autodetect:
+            commands.append(cfg.set_autodetect(new.window_autodetect))
+        if (now.descale, now.descale_battery_skip) != (new.descale, new.descale_battery_skip):
+            commands.append(cfg.set_descale(new.descale, new.descale_battery_skip))
+        for command in commands:
+            await self._conn.async_make_request(command)
+        # Read back what the thermostat holds now, rather than assuming the request.
+        await self._conn.async_make_request(bytes([cfg.READ_SETTINGS]))
+
+    async def async_set_adv_interval(self, choice: int):
+        await self._conn.async_make_request(cfg.set_adv_interval(choice))  # answers the value
+
+    @property
+    def encrypted(self) -> bool:
+        """Commands go over the encrypted channel: a key is set, here or in BTHome."""
+        return self._conn._encryption_key() is not None
+
+    async def async_set_bluetooth(self, item: int, on: bool):
+        await self._conn.async_make_request(cfg.set_bluetooth(item, on))
+        await self._conn.async_make_request(cfg.READ_KEY)  # the report carries both switches
+
+    async def async_set_adv_name(self, name: str):
+        for command in cfg.set_name(name):  # every write answers the name in force
+            await self._conn.async_make_request(command)
+
+    async def async_set_pin(self, pin: str):
+        await self._conn.async_make_request(cfg.set_pin(pin))
+
+    async def async_unpair_all(self):
+        await self._conn.async_make_request(cfg.UNPAIR_ALL)
+
+    async def async_play_sound(self, sound: int):
+        await self._conn.async_make_request(cfg.play_sound(sound))
 
     @property
     def firmware_version(self) -> str | None:

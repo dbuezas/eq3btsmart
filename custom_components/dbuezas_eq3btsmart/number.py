@@ -3,7 +3,7 @@ from .const import DOMAIN
 import logging
 
 from homeassistant.helpers.device_registry import format_mac
-from .entity import EQ3Entity
+from .entity import EQ3ConfigEntity, EQ3Entity, async_add_on_custom_firmware
 from .python_eq3bt.eq3bt.eq3btsmart import (
     EQ3BT_MAX_OFFSET,
     EQ3BT_MAX_TEMP,
@@ -38,6 +38,7 @@ async def async_setup_entry(
         AwayTemperature(eq3),
     ]
     async_add_entities(new_devices)
+    async_add_on_custom_firmware(config_entry, eq3, async_add_entities, lambda: setting_numbers(eq3))
 
 
 class Base(EQ3Entity, NumberEntity):
@@ -217,3 +218,39 @@ class AwayTemperature(Base, RestoreNumber):
     @property
     def native_value(self) -> float | None:
         return self._thermostat.default_away_temp
+
+
+# ---- the 2.0x firmware's settings -----------------------------------------------------------------
+
+
+class SettingNumber(EQ3ConfigEntity, NumberEntity):
+    """One field of the settings, changed through Thermostat.async_change_settings."""
+
+    def __init__(self, thermostat, name, field, low, high, step=1, unit=None, mode=NumberMode.SLIDER):
+        super().__init__(thermostat, name)
+        self._field = field
+        self._attr_native_min_value = low
+        self._attr_native_max_value = high
+        self._attr_native_step = step
+        self._attr_native_unit_of_measurement = unit
+        self._attr_mode = mode
+
+    def _value(self):
+        settings = self._thermostat.settings
+        return settings and getattr(settings, self._field)
+
+    @property
+    def native_value(self):
+        return self._value()
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._thermostat.async_change_settings(**{self._field: int(value)})
+
+
+def setting_numbers(eq3: Thermostat) -> list:
+    return [
+        SettingNumber(eq3, "Boost duration", "boost_minutes", 1, 240, unit="min", mode=NumberMode.BOX),
+        SettingNumber(eq3, "Boost valve opening", "boost_percent", 0, 100, step=5, unit="%"),
+        SettingNumber(eq3, "Display contrast", "contrast", 1, 8),
+        SettingNumber(eq3, "Idle screen rotation", "screen_seconds", 1, 9, unit="s"),
+    ]

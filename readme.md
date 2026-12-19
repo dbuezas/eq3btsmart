@@ -132,6 +132,14 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   as before. If the key in the options is not the one on the thermostat, the commands fail and
   the log says so. A key that only BTHome has and the thermostat refuses is skipped, with a
   warning: commands then go without encryption, as before.
+- The settings of the 2.0x firmware are on the device page, in its Configuration card: boost
+  duration and valve opening, display contrast, which idle screens show and how long each, what the
+  top bar shows, descaling, window auto-detect, broadcast interval, asking for a pairing PIN, and
+  the Bluetooth name. A "Find me" button plays a short tune on the valve motor. They are read with
+  the status (once a day with BTHome), and read back after each change. Thermostats on eQ-3's
+  firmware do not get them. Two actions: `dbuezas_eq3btsmart.set_pairing_pin` and
+  `dbuezas_eq3btsmart.unpair_all`. The pairing PIN can be turned on only with an encryption key in
+  the options: without one, the PIN would lock this integration out.
 - The link closes 5 s after the last request, so a burst of changes shares one connection.
 - Removed options: scan interval, what to show as current and target temperature, keep the
   connection open. Removed entity: Retries. They are dropped from existing entries.

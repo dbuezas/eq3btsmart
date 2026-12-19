@@ -331,6 +331,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         """Update the data from the thermostat."""
         try:
             await self._thermostat.async_update()
+            await self._thermostat.async_read_config()  # the version once; the 2.0x settings
         except Exception as ex:
             self._thermostat.handle_read_failed()
             _LOGGER.error(
