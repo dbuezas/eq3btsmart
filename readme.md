@@ -141,6 +141,9 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   entity: climate.living_thermostat
   ```
 
+  Opening the card does not connect to the thermostat: it shows the week Home Assistant last read
+  or saved. "Read from the thermostat" loads it again over Bluetooth.
+
   Each day is a bar from 0 to 24 h, coloured by temperature. Tap a day to edit its periods, add or
   remove switch points (up to 7 periods a day), or copy it to other days. Nothing is sent until
   "Save to the thermostat"; then the week is written in as few commands as it allows and read back.
@@ -153,8 +156,10 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   entity: climate.living_thermostat
   ```
 
-  While a card is open and visible, the integration keeps the link to the thermostat open and the
-  thermostat sends each change of its screen. When the last card closes, it stops. A screen left
+  Opening the card does not connect to the thermostat: press "Connect" to watch the screen. The
+  card shows whether it is connected. While it watches, the integration keeps the link to the
+  thermostat open and the thermostat sends each change of its screen. "Disconnect", or leaving the
+  page, stops it. A screen left
   open with no press for 10 minutes pauses, to save the battery: tap it to watch again. Tap a
   button to press it; hold it for a long press, or hold MODE and COMFORT together for the child
   lock. Needs the 2.0x firmware.

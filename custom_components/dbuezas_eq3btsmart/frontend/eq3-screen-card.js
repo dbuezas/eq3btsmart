@@ -170,6 +170,15 @@ const STYLE = `
   button .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--primary-color); opacity: .25; }
   button.holding .fill { width: 100%; transition: width ${LONG_MS}ms linear; }
   button span { position: relative; }
+  .bar { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; }
+  .bar .name { flex: 1; margin: 0; }
+  .status { font-size: .85em; color: var(--secondary-text-color); }
+  .status::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
+    margin-right: .4em; background: var(--disabled-color, #888); }
+  .status.live::before { background: var(--success-color, #43a047); }
+  .status.busy::before { background: var(--warning-color, #ffa600); }
+  button.link { flex: 0 0 auto; height: 34px; padding: 0 14px; font-weight: 500; touch-action: auto; }
+  button:disabled { opacity: .45; cursor: default; }
   .hint { margin: 6px 4px 0; font-size: .8em; color: var(--secondary-text-color); }
   .error { color: var(--error-color); margin: 8px 4px 0; }
 `;
@@ -185,6 +194,9 @@ class Eq3ScreenCard extends HTMLElement {
   constructor() {
     super();
     this._held = new Map(); // what -> time it went down
+    // Watching connects to the thermostat over Bluetooth, so it starts only when asked: opening the
+    // page has no effect on the thermostat. It ends when the card leaves the page.
+    this._watch = false;
     this._onVisibility = () => this._reconcile();
   }
 
@@ -223,13 +235,16 @@ class Eq3ScreenCard extends HTMLElement {
 
   disconnectedCallback() {
     document.removeEventListener("visibilitychange", this._onVisibility);
+    this._watch = false;
+    this._state = null;
     this._reconcile();
+    this._draw();
   }
 
   // ---- the subscription: watch only while on the page and visible ----------------------------------
 
   _wanted() {
-    if (!this.isConnected || !this._hass || !this._config || document.visibilityState !== "visible") return null;
+    if (!this._watch || !this.isConnected || !this._hass || !this._config || document.visibilityState !== "visible") return null;
     return `${this._config.entity}`;
   }
 
@@ -241,6 +256,15 @@ class Eq3ScreenCard extends HTMLElement {
       this._sub = null;
     }
     if (want && !this._sub && !this._retry) this._subscribe(want, conn);
+    if (!want && this._retry) { clearTimeout(this._retry); this._retry = null; }
+  }
+
+  _toggleWatch() {
+    this._watch = !this._watch;
+    if (!this._watch) this._state = null;
+    this._setError(null);
+    this._reconcile();
+    this._draw();
   }
 
   _subscribe(key, conn) {
@@ -277,7 +301,7 @@ class Eq3ScreenCard extends HTMLElement {
     if (this._root) return;
     this._root = this.attachShadow({ mode: "open" });
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
-      <div class="name"></div>
+      <div class="bar"><div class="name"></div><div class="status"></div><button class="link"></button></div>
       <div class="glass-wrap dim">${PANEL_SVG}<div class="overlay"></div></div>
       <div class="rows">${ROWS.map((row) => `<div class="row">${row.map((k) =>
         `<button data-what="${k.what}" class="${k.turn ? "turn" : ""}"><div class="fill"></div><span>${k.label}</span></button>`
@@ -287,8 +311,9 @@ class Eq3ScreenCard extends HTMLElement {
     </ha-card>`;
     this._segments = new Map([...this._root.querySelectorAll("[data-seg]")].map((el) => [el.dataset.seg, el]));
     this._overlay = this._root.querySelector(".overlay");
-    this._overlay.addEventListener("click", () => this._call("wake"));
-    for (const button of this._root.querySelectorAll("button")) this._bindButton(button);
+    this._overlay.addEventListener("click", () => (this._watch ? this._call("wake") : this._toggleWatch()));
+    for (const button of this._root.querySelectorAll("button[data-what]")) this._bindButton(button);
+    this._root.querySelector("button.link").addEventListener("click", () => this._toggleWatch());
     this._updateName();
     this._draw();
   }
@@ -307,8 +332,18 @@ class Eq3ScreenCard extends HTMLElement {
     for (const [id, el] of this._segments) el.classList.toggle("on", on.has(id));
     // Dimmed: not live yet, or the thermostat stopped answering. One look for both, as in the app.
     this._root.querySelector(".glass-wrap").classList.toggle("dim", !state.segments || !state.live || state.paused);
-    this._overlay.classList.toggle("show", !!state.paused);
-    this._overlay.textContent = state.paused ? "Paused to save the battery. Tap to watch again." : "";
+    this._overlay.classList.toggle("show", !this._watch || !!state.paused);
+    this._overlay.textContent = !this._watch ? "Not connected. Press Connect to watch the screen."
+      : state.paused ? "Paused to save the battery. Tap to watch again." : "";
+    const [text, cls] = !this._watch ? ["Not connected", ""]
+      : state.paused ? ["Paused", ""]
+      : state.live ? ["Connected", "live"]
+      : ["Connecting…", "busy"];
+    const status = this._root.querySelector(".status");
+    status.textContent = text;
+    status.className = `status ${cls}`;
+    this._root.querySelector("button.link").textContent = this._watch ? "Disconnect" : "Connect";
+    for (const b of this._root.querySelectorAll("button[data-what]")) b.disabled = !this._watch;
   }
 
   _setError(text) {

@@ -1189,7 +1189,7 @@ async def test_the_week_is_read_day_by_day(hass, valve, hass_ws_client, version)
     valve.version = version  # eQ-3's firmware has the same schedule commands
     valve.days[2] = bytes([40, 144] * 7)  # Monday: 20 °C all day
     await setup_trv(hass, bthome=version == 0xCA)
-    result = await schedule(hass, hass_ws_client, "get")
+    result = await schedule(hass, hass_ws_client, "refresh")
     assert result["success"], result
     week = result["result"]["week"]
     assert week["mon"] == [{"temp": 20.0, "until": "24:00"}]
@@ -1237,7 +1237,7 @@ async def test_a_malformed_stored_day_is_read_settled(hass, valve, hass_ws_clien
     valve.days[5] = bytes([34, 120, 42, 114] + [34, 144] * 5)
     valve.days[6] = bytes([34, 36, 42, 132] + [34, 144] * 4 + [0xFF, 0xFF])
     valve.days[2] = bytes([34, 36, 42, 132, 34, 140, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
-    result = await schedule(hass, hass_ws_client, "get")
+    result = await schedule(hass, hass_ws_client, "refresh")
     week = result["result"]["week"]
     assert week["thu"] == [{"temp": 17.0, "until": "20:00"}, {"temp": 21.0, "until": "24:00"}]
     assert week["fri"] == DAY
@@ -1245,3 +1245,21 @@ async def test_a_malformed_stored_day_is_read_settled(hass, valve, hass_ws_clien
     # ...so the week, as read, can be saved back.
     result = await schedule(hass, hass_ws_client, "set", week=week)
     assert result["success"], result
+
+
+async def test_opening_the_schedule_card_does_not_connect(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    sent = len(valve.commands)
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["result"] == {"week": None, "read_at": None}
+    assert len(valve.commands) == sent  # nothing went to the thermostat
+    await schedule(hass, hass_ws_client, "refresh")
+    sent = len(valve.commands)
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["result"]["week"]["mon"] == DAY and result["result"]["read_at"]
+    assert len(valve.commands) == sent
+    # A saved week is what is shown next time.
+    flat = [{"temp": 19.0, "until": "24:00"}]
+    await schedule(hass, hass_ws_client, "set", week={d: flat for d in DAYS_})
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["result"]["week"]["sun"] == flat
