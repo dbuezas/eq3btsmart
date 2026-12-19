@@ -154,7 +154,7 @@ class Eq3ScheduleCard extends HTMLElement {
   _savePreset() {
     const input = this._root.querySelector("[data-preset-name]");
     const name = input.value.trim();
-    if (!name) return;
+    if (!name || !this._week) return;
     if ((this._presets || []).some((p) => p.name === name) && !confirm(`Replace the preset "${name}"?`)) return;
     this._presetCall("preset_save", { name, week: this._week });
     this._msg = `Saved as the preset "${name}".`;
@@ -322,7 +322,8 @@ class Eq3ScheduleCard extends HTMLElement {
       <div class="head"><div class="name">${this._config.entity || !this._hass ? esc(name) : pickerHtml(this._hass, this._entity)}</div><div class="status">${esc(status)}</div>
         <button data-act="reload" ${this._busy ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
       ${this._week ? this._weekHtml() + this._editorHtml()
-        : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week.</div>`}
+        : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week, or start from a preset.</div>`}
+      ${this._hass ? this._presetsHtml() : ""}
       ${this._error ? `<div class="msg error">${esc(this._error)}</div>` : ""}
       ${this._msg ? `<div class="msg">${esc(this._msg)}</div>` : ""}
     </ha-card>`;
@@ -363,20 +364,26 @@ class Eq3ScheduleCard extends HTMLElement {
       ${periods}
       <div class="row"><button data-act="add" ${day.length >= MAX_PERIODS || busy ? "disabled" : ""}>Add a switch point</button></div>
       <div class="row copy">Copy to: ${copy} <button data-act="copy" ${busy ? "disabled" : ""}>Copy</button></div>
+
+      <div class="actions">
+        <button data-act="revert" ${!this._changed || busy ? "disabled" : ""}>Undo changes</button>
+        <button class="primary" data-act="save" ${!this._changed || busy ? "disabled" : ""}>Save to the thermostat</button>
+      </div>
+    </div>`;
+  }
+
+  _presetsHtml() {
+    const busy = !!this._busy;
+    return `
       <div class="presets">
         <div class="title">Presets: whole weeks, shared by all thermostats</div>
         ${(this._presets || []).map((p, i) => `<div class="preset">
           <button data-preset="${i}" ${busy ? "disabled" : ""} title="Put this week on screen">${esc(p.name)}</button>
           <button class="icon" data-preset-del="${i}" title="Delete this preset">✕</button></div>`).join("")}
         <div class="row"><input data-preset-name placeholder="Name this week" maxlength="60">
-          <button data-act="preset-save">Save as preset</button></div>
+          <button data-act="preset-save" ${this._week && !busy ? "" : "disabled"}>Save as preset</button></div>
         <button class="plain" data-act="factory" ${busy ? "disabled" : ""}>Start from the factory programme</button>
-      </div>
-      <div class="actions">
-        <button data-act="revert" ${!this._changed || busy ? "disabled" : ""}>Undo changes</button>
-        <button class="primary" data-act="save" ${!this._changed || busy ? "disabled" : ""}>Save to the thermostat</button>
-      </div>
-    </div>`;
+      </div>`;
   }
 
   _onClick(e) {
