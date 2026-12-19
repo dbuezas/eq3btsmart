@@ -1,45 +1,69 @@
 name: Release
 
-# Push a tag named as the version in manifest.json (v7.0.0, v7.1.0-beta.1, ...) to publish it.
+# A merge to main that changes the version in manifest.json publishes that version: the tag
+# v<version> is created on that commit. Pushing such a tag by hand publishes it too.
 # The release carries the integration as a zip, which HACS installs (zip_release in hacs.json):
-# GitHub counts the downloads of that file. A tag with a "-" is published as a pre-release.
+# GitHub counts the downloads of that file. A version with a "-" is published as a pre-release.
 
 on:
   push:
+    branches: [main]
+    paths: [custom_components/dbuezas_eq3btsmart/manifest.json]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - name: Find the version to publish
+        id: version
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("custom_components/dbuezas_eq3btsmart/manifest.json"))["version"])')
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::manifest.json says $version, but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released: nothing to do"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.publish == 'true'
+        uses: actions/setup-python@v6
         with:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements_test.txt
-      - run: pip install -r requirements_test.txt
-      - run: pytest
-      - name: Check that the tag is the version in manifest.json
-        run: |
-          version=$(python -c 'import json; print(json.load(open("custom_components/dbuezas_eq3btsmart/manifest.json"))["version"])')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::manifest.json says $version, but the tag is $GITHUB_REF_NAME"
-            exit 1
-          fi
+      - if: steps.version.outputs.publish == 'true'
+        run: pip install -r requirements_test.txt
+      - if: steps.version.outputs.publish == 'true'
+        run: pytest
       - name: Zip the integration
+        if: steps.version.outputs.publish == 'true'
         run: |
           cd custom_components/dbuezas_eq3btsmart
           find . -name __pycache__ -prune -o -type f -print | sort | zip -q -@ "$GITHUB_WORKSPACE/dbuezas_eq3btsmart.zip"
-      - name: Publish the release
+      - name: Publish the release (and its tag, on this commit, if it is not there yet)
+        if: steps.version.outputs.publish == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           prerelease=""
-          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" dbuezas_eq3btsmart.zip \
-            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $prerelease
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" dbuezas_eq3btsmart.zip \
+            --target "$GITHUB_SHA" --title "$TAG" --generate-notes $prerelease
