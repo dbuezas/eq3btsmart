@@ -549,6 +549,11 @@ class Thermostat:
     # reads what the thermostat said from that answer, never from what a request left behind.
 
     @property
+    def broadcasts(self) -> bool:
+        """Its BTHome broadcast was heard (only the 2.0x firmware sends one), or it runs 2.0x."""
+        return self.advertising is not None or bool(self.custom_firmware)
+
+    @property
     def custom_firmware(self) -> bool | None:
         """True on the 2.0x firmware, False on eQ-3's, None until asked."""
         return self._device_data.version >= 200 if self._device_data else None

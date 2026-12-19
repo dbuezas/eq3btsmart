@@ -1043,3 +1043,11 @@ async def test_eq3_firmware_gets_no_broadcast_entities(hass, valve):
     await setup_trv(hass, bthome=False)
     assert hass.states.get("sensor.trv_battery_voltage") is None
     assert hass.states.get("event.trv_boost_button") is None
+
+
+async def test_broadcast_entities_do_not_wait_for_a_connection(hass, valve):
+    valve.reachable = False  # a phone holds the link
+    await setup_trv(hass)
+    assert state(hass, "sensor.trv_battery_voltage") == "2.889"
+    await broadcast(hass, bytes([0x40, 0x00, 7, 0x3A, 1, 0x3A, 0, 0x3A, 0, 0x3C, 0, 0]))
+    assert hass.states.get("event.trv_boost_button").attributes["event_type"] == "press"

@@ -33,7 +33,10 @@ async def async_setup_entry(
         FirmwareVersionSensor(eq3),
     ]
     async_add_entities(new_devices)
-    async_add_on_custom_firmware(config_entry, eq3, async_add_entities, lambda: [BatteryVoltageSensor(eq3)])
+    # From the broadcast: added as soon as one is heard, without waiting for a connection.
+    async_add_on_custom_firmware(
+        config_entry, eq3, async_add_entities, lambda: [BatteryVoltageSensor(eq3)], when=lambda: eq3.broadcasts
+    )
     if debug_mode:
         new_devices = [
             SignalStrengthSensor(eq3),

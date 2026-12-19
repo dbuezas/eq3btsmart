@@ -31,6 +31,7 @@ async def async_setup_entry(
             ControlEvent(eq3, "comfort", "Comfort button"),
             ControlEvent(eq3, "wheel", "Wheel"),
         ],
+        when=lambda: eq3.broadcasts,  # from the broadcast: no connection needed first
     )
 
 
