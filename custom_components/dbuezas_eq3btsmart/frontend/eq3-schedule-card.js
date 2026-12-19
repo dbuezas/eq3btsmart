@@ -38,6 +38,7 @@ const TEMP_MIN = 4.5, TEMP_MAX = 30; // 4.5 is "off" and 30 "on", as on the ther
 
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
 const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+const SAVING = "Saving…";
 const clone = (x) => JSON.parse(JSON.stringify(x));
 // eQ-3's factory programme, every day: 17 °C, 21 °C from 06:00 to 09:00 and from 17:00 to 23:00.
 const FACTORY_DAY = [
@@ -66,7 +67,8 @@ const STYLE = `
   .pick { font: inherit; font-size: 1em; padding: 4px 6px; border-radius: 6px; max-width: 100%;
     border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   .name { flex: 1; font-size: 1.1em; color: var(--primary-text-color); }
-  .status { font-size: .85em; color: var(--secondary-text-color); }
+  .status { font-size: .8em; color: var(--secondary-text-color); margin: -4px 4px 8px; }
+  button.read { padding: 6px 18px; }
   .week { display: grid; gap: 6px; }
   .day { display: grid; grid-template-columns: 2.6em 1fr; align-items: center; gap: 8px; cursor: pointer;
     border-radius: 8px; padding: 2px 4px; }
@@ -90,6 +92,8 @@ const STYLE = `
   button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--divider-color);
     background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
   button.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
+  button.primary:disabled { background: var(--card-background-color); color: var(--secondary-text-color);
+    border-color: var(--divider-color); opacity: 1; }
   button:disabled { opacity: .45; cursor: default; }
   button.icon { padding: 4px 0; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
@@ -245,7 +249,7 @@ class Eq3ScheduleCard extends HTMLElement {
       } catch (_) { /* the error below says enough */ }
       throw err;
     });
-    this._run("Saving…", save, (r) => {
+    this._run(SAVING, save, (r) => {
       this._show(r);
       this._msg = "Saved. The thermostat follows it from its next switch point.";
     });
@@ -346,11 +350,14 @@ class Eq3ScheduleCard extends HTMLElement {
     }
     const state = this._hass && this._hass.states[this._entity];
     const name = this._config.name || (state && state.attributes.friendly_name) || this._entity || "No eQ-3 thermostat";
-    const status = this._busy || (this._changed ? "Not saved"
-      : this._readAt ? `Read ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
+    // Whether the week on screen is the thermostat's is said by the Save button; this line says
+    // only what is going on, or when the week was read.
+    const status = this._busy
+      || (this._readAt ? `Read from the thermostat ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
-      <div class="head"><div class="name">${(this._lastPicker = this._pickerFor()) || esc(name)}</div><div class="status">${esc(status)}</div>
-        <button data-act="reload" ${this._busy || !this._entity ? "disabled" : ""} title="Read the week from the thermostat, over Bluetooth">Read</button></div>
+      <div class="head"><div class="name">${(this._lastPicker = this._pickerFor()) || esc(name)}</div>
+        <button class="read" data-act="reload" ${this._busy || !this._entity ? "disabled" : ""} title="Read the week from the thermostat, over Bluetooth">Read</button></div>
+      ${status ? `<div class="status">${esc(status)}</div>` : ""}
       ${this._week ? this._weekHtml() + this._editorHtml()
         : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read" to load its week, or start from a preset.</div>`}
       ${this._hass ? this._presetsHtml() : ""}
@@ -397,7 +404,8 @@ class Eq3ScheduleCard extends HTMLElement {
 
       <div class="actions">
         <button data-act="revert" ${!this._changed || busy ? "disabled" : ""}>Undo changes</button>
-        <button class="primary" data-act="save" ${!this._changed || busy ? "disabled" : ""}>Save to the thermostat</button>
+        <button class="primary" data-act="save" ${!this._changed || busy ? "disabled" : ""}>${
+          this._busy === SAVING ? SAVING : this._changed ? "Save to the thermostat" : "No changes"}</button>
       </div>
     </div>`;
   }
