@@ -44,7 +44,7 @@ class EncryptionKeyRefused(Exception):
     """The thermostat refused a command sealed with the key: it holds another key."""
 
 
-class NoEncryptedChannel(EncryptionKeyRefused):
+class NoEncryptedChannel(Exception):
     """The encrypted channel is missing or refuses even the nonce request: the thermostat holds no
     key, its radio is not on the 2.0x firmware, or the saved GATT layout is stale."""
 
@@ -95,7 +95,10 @@ class BleakConnection:
         self._reassembler = sealed.Reassembler()
         self._nonce_waiter: asyncio.Future | None = None
         self._sealed_key: bytes | None = None
-        self._plain_conn: BleakClient | None = None  # a link where an optional key was refused
+        # (link, key) where a key only BTHome has was refused: that link goes plain for that key.
+        self._plain_for: tuple | None = None
+        self._warned_key: bytes | None = None  # the refused BTHome key already reported
+        self._missing_channel_cleared = False  # the GATT cache was cleared for a missing channel
 
     def register_connection_callback(self, callback):
         self._connection_callbacks.append(callback)
@@ -255,13 +258,13 @@ class BleakConnection:
     async def on_sealed_notification(self, handle: BleakGATTCharacteristic, data: bytearray):
         """Replies on the encrypted channel. The radio's own messages there arrive in the clear."""
         raw = bytes(data)
-        # The answer to 56, this connection's nonce: 8 bytes in the clear. The radio's own messages
-        # also arrive in the clear here, and a sealed 1-byte reply is 8 bytes too (sealed.ts).
+        # The answer to 56, this connection's nonce: 8 random bytes in the clear, any first byte.
+        # The radio's own messages also arrive in the clear here, so the length tells them apart;
+        # no sealed reply can come yet, as no sealed command has gone out on this session.
         if (
             self._nonce_waiter is not None
             and not self._nonce_waiter.done()
             and len(raw) == sealed.NONCE_LEN
-            and raw[0] != sealed.MAGIC_ENC
         ):
             self._nonce_waiter.set_result(raw)
             return
@@ -304,6 +307,7 @@ class BleakConnection:
         self._session, self._seq = nonce, 0
         self._reassembler.reset()
         self._sealed_conn = conn
+        self._missing_channel_cleared = False
         _LOGGER.debug("[%s] encrypted channel open, no pairing needed", self._name)
 
     async def _async_sealed_write(self, conn, frame: bytes) -> None:
@@ -360,6 +364,16 @@ class BleakConnection:
             cleared,
         )
 
+    async def _async_clear_cache_for_missing_channel(self):
+        """A missing encrypted channel may be a stale layout: clear it once, not on every request.
+
+        Usually it is not one (the thermostat holds no key, or its radio is not on 2.0x), and then
+        clearing again on each request would only cost a discovery and a misleading warning.
+        """
+        if not self._missing_channel_cleared:
+            self._missing_channel_cleared = True
+            await self._async_clear_gatt_cache()
+
     async def _async_make_request_once(self, value):
         """One try. Home Assistant's Bluetooth stack already retries the connection itself."""
         try:
@@ -371,21 +385,25 @@ class BleakConnection:
                 # (it works even when the thermostat demands a PIN); without one, as plain text.
                 key = self._encryption_key()
                 sent = False
-                if key and self._plain_conn is not conn:
+                if key and self._plain_for != (conn, key.key):
                     try:
                         await self._async_send_sealed(conn, key.key, value)
                         sent = True
-                    except EncryptionKeyRefused as ex:
+                    except (EncryptionKeyRefused, NoEncryptedChannel) as ex:
                         if key.required:
                             raise
+                        if isinstance(ex, NoEncryptedChannel):
+                            await self._async_clear_cache_for_missing_channel()
                         # A key only BTHome has: the user did not ask this integration to encrypt.
-                        _LOGGER.warning(
+                        log = _LOGGER.debug if self._warned_key == key.key else _LOGGER.warning
+                        log(
                             "[%s] %s. The key comes from BTHome; sending commands without "
-                            "encryption on this connection",
+                            "encryption",
                             self._name,
                             ex,
                         )
-                        self._plain_conn = conn
+                        self._warned_key = key.key
+                        self._plain_for = (conn, key.key)
                 if not sent:
                     if getattr(self, "_notify_conn", None) is not conn:  # once per link
                         await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
@@ -394,11 +412,10 @@ class BleakConnection:
                 await asyncio.wait_for(self._notify_event.wait(), REQUEST_TIMEOUT)
         except Exception as ex:
             await self.throw_if_terminating()
-            # While the link is still up (see the method). A missing encrypted channel may be a stale
-            # layout too; a refused key is not.
-            if isinstance(ex, NoEncryptedChannel) or (
-                not isinstance(ex, EncryptionKeyRefused) and any(s in str(ex) for s in STALE_LAYOUT_ERRORS)
-            ):
+            # While the link is still up (see the method). A refused key is not a stale layout.
+            if isinstance(ex, NoEncryptedChannel):
+                await self._async_clear_cache_for_missing_channel()
+            elif not isinstance(ex, EncryptionKeyRefused) and any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
                 await self._async_clear_gatt_cache()
             # A failed request must not leave a half-working link that the next request would reuse.
             await self._async_drop_link()

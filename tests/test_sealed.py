@@ -177,15 +177,13 @@ async def test_a_wrong_key_says_so_and_keeps_the_gatt_cache(hass):
     clear_cache.assert_not_called()
 
 
-async def test_no_key_on_the_thermostat_may_be_a_stale_layout(hass):
+async def test_no_key_on_the_thermostat_may_be_a_stale_layout_cleared_once(hass):
     radio = Radio(None)
     conn, replies, connected = await connect(hass, radio, KEY)
-    with (
-        connected,
-        patch.object(conn, "_async_clear_gatt_cache") as clear_cache,
-        pytest.raises(NoEncryptedChannel, match="holds no encryption key"),
-    ):
-        await conn.async_make_request(bytes([0x41, 0x2A]))
+    with connected, patch.object(conn, "_async_clear_gatt_cache") as clear_cache:
+        for _ in range(3):
+            with pytest.raises(NoEncryptedChannel, match="holds no encryption key"):
+                await conn.async_make_request(bytes([0x41, 0x2A]))
     conn.shutdown()
     clear_cache.assert_called_once()
 
@@ -207,14 +205,18 @@ async def test_a_refused_key_from_bthome_falls_back_to_plain(hass, held, caplog)
             with pytest.raises(TimeoutError):
                 await conn.async_make_request(bytes([0x41, 0x2A]))
             conn._conn = radio  # the same link again
+            conn._plain_for = None  # as on a new link: the key is tried again
     conn.shutdown()
     assert radio.plain_writes == [bytes([0x41, 0x2A])] * 2
-    assert caplog.text.count("sending commands without encryption") >= 1
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "without encryption" in r.message]
+    assert len(warnings) == 1
 
 
-async def test_a_clear_message_before_the_nonce_is_not_the_nonce(hass):
+@pytest.mark.parametrize("session", [bytes(range(8)), bytes([0x55]) + bytes(range(7))], ids=["nonce", "nonce starting 55"])
+async def test_a_clear_message_before_the_nonce_is_not_the_nonce(hass, session):
     radio = Radio(KEY)
-    radio.before_nonce = [b"\x01\x02", bytes([0x55]) + bytes(7)]
+    radio.session = session
+    radio.before_nonce = [b"\x01\x02", b"\x01\xca" + bytes(13)]
     conn, replies, connected = await connect(hass, radio, KEY)
     with connected:
         await conn.async_make_request(bytes([0x41, 0x2A]))
