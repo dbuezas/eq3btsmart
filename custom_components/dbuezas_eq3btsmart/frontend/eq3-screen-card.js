@@ -246,9 +246,11 @@ class Eq3ScreenCard extends HTMLElement {
   }
 
   set hass(hass) {
+    const had = !!this._entity;
     this._hass = hass;
     this._updateName();
     this._reconcile();
+    if (had !== !!this._entity) this._draw(); // Connect is only possible with a thermostat
   }
 
   getCardSize() { return 6; }
