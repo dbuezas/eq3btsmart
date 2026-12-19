@@ -50,6 +50,7 @@ EQ3BT_MIN_OFFSET = -3.5
 EQ3BT_MAX_OFFSET = 3.5
 
 
+RADIO_SILENCES = 3  # scans in a row without the radio's answer before it is taken for eQ-3's
 REPLY_TIMEOUT = 5  # seconds for a command's own answer, after the request itself
 
 
@@ -110,7 +111,8 @@ class Thermostat:
         # two waiters for the same answer would both take the first one.
         self._exchange = asyncio.Lock()
         self._waiters: list = []  # (match, future): commands waiting for their own answer
-        self._radio_asked_after: datetime | None = None  # the radio was silent: ask again after
+        self._radio_asked_after: datetime | None = None
+        self._radio_silences = 0  # the radio was silent: ask again after
 
         from .bleakconnection import BleakConnection
 
@@ -573,20 +575,23 @@ class Thermostat:
         if not self.custom_firmware:
             return
         await self._async_read_settings()
-        await self._async_ask(cfg.set_adv_interval(0), cfg.is_adv_interval_reply)
-        # Answered by the radio: one still on eQ-3's firmware drops them, so after a silence they
-        # are not asked again for a day (each would wait out the timeout).
+        # Need the 2.0x radio too (PROTOCOL.md 5.6): one still on eQ-3's firmware drops them. After
+        # RADIO_SILENCES scans in a row with no answer (and only a missing answer, not a dropped
+        # link or a refused key), they are not asked again for a day: each waits out a timeout.
         if self._radio_asked_after and datetime.now() < self._radio_asked_after:
             return
         try:
+            await self._async_ask(cfg.set_adv_interval(0), cfg.is_adv_interval_reply)
             await self._async_read_access()
             await self._async_ask(cfg.READ_NAME, lambda d: cfg.is_name_reply(d, 0x02))
-            self._radio_asked_after = None
         except TimeoutError as ex:
-            # No answer while the thermostat chip answered: the radio is still eQ-3's. A dropped
-            # link or a refused key is not that, and the next scan asks again.
-            self._radio_asked_after = datetime.now() + timedelta(days=1)
-            _LOGGER.debug("[%s] the radio did not answer: %s", self.name, ex)
+            self._radio_silences += 1
+            if self._radio_silences >= RADIO_SILENCES:
+                self._radio_asked_after = datetime.now() + timedelta(days=1)
+            _LOGGER.debug("[%s] the radio did not answer (%d): %s", self.name, self._radio_silences, ex)
+            return
+        self._radio_silences = 0
+        self._radio_asked_after = None
 
     async def async_change_settings(self, **changes):
         """Change some of the 2.0x settings. A value may be a function of the value read now.
@@ -647,9 +652,10 @@ class Thermostat:
             raise ValueError(f"The name was refused: {reason}")
 
     async def _async_checked(self, command: bytes):
-        """Send a command that answers 01 <id> FF when refused, and raise if it was."""
+        """Send a command that answers 01 <id> ... FF when refused, and raise if it was."""
         reply = await self._async_ask(command, lambda d: cfg.is_tagged(d, command[0]))
-        if reply[2] == cfg.REFUSED:
+        verdict = 3 if command[0] == cfg.BLUETOOTH else 2  # 01 1D <item> <stored value or FF>
+        if reply[verdict] == cfg.REFUSED:
             raise ValueError(f"The thermostat refused the command {command[:1].hex()}")
 
     async def async_set_pin(self, pin: str):
