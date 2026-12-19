@@ -139,6 +139,9 @@ class ConnectionSwitch(Base):
 
 
 class SettingSwitch(EQ3ConfigEntity, SwitchEntity):
+    async def set_away_until(self, away_until, temperature: float) -> None:
+        pass  # set_away_until targets every switch of a device; only the away switch acts on it
+
     async def async_turn_on(self, **kwargs) -> None:
         await self._set(True)
 

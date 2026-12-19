@@ -89,7 +89,7 @@ class Valve:
             return bytes([1, self.version, 0, 0]) + b"1234567890" + b"\0"
         if self.version < 200 and value[0] not in (0x03, 0x11, 0x13, 0x14, 0x20, 0x40, 0x41, 0x45, 0x80):
             raise TimeoutError  # eQ-3's firmware drops what it does not know
-        if value[0] in (0x1D, 0x1E, 0x1F, 0x22, 0x51, 0x5B) and not self.radio:
+        if value[0] >= 0x15 and value[0] not in (0x40, 0x41, 0x45, 0x80) and not self.radio:
             return None  # dropped by eQ-3's radio: only the status push comes
         setters = {0x0E: (5, 2), 0x15: (7, 2), 0x1A: (9, 1), 0xE0: (10, 1), 0x17: (11, 2)}
         if value[0] in setters and value[0] in self.refuse:
@@ -909,10 +909,10 @@ async def test_a_stock_radio_is_asked_three_times(hass, valve, monkeypatch):
     for _ in range(4):
         await hass.data["climate"].get_entity(CLIMATE).async_scan()
         await hass.async_block_till_done()
-    assert [c[0] for c in valve.commands].count(0x22) == 3
-    assert {0x51, 0x5B} & {c[0] for c in valve.commands} == set()
-    assert state(hass, "number.trv_display_contrast") == "4"  # the thermostat's own settings still
+    assert [c[0] for c in valve.commands].count(0x16) == 3  # then left alone for a day
+    assert {0x22, 0x51, 0x5B} & {c[0] for c in valve.commands} == set()
     assert state(hass, CLIMATE) != "unavailable"
+    assert hass.data["climate"].get_entity(CLIMATE)._thermostat.config_read  # back to daily scans
 
 
 async def test_a_status_push_ahead_of_the_answer_is_not_the_answer(hass, valve):
@@ -991,3 +991,12 @@ async def test_a_refused_pin_gate_is_reported(hass, valve):
     valve.refuse = {0x1D}
     with pytest.raises(HomeAssistantError, match="refused"):
         await set_entity(hass, "switch", "turn_on", "switch.trv_ask_for_a_pairing_pin")
+
+
+async def test_set_away_until_on_a_device_with_setting_switches(hass, valve):
+    entry = await setup_trv(hass)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    await hass.services.async_call(
+        DOMAIN, "set_away_until",
+        {"device_id": device.id, "away_until": "2030-01-01 12:00", "temperature": 12}, blocking=True,
+    )

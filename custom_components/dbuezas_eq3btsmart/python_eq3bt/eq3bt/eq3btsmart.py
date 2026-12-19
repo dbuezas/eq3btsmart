@@ -540,10 +540,9 @@ class Thermostat:
         """The firmware is known, and on 2.0x every setting was read (or the radio is eQ-3's)."""
         if self.custom_firmware is None:
             return False
-        if not self.custom_firmware:
-            return True
-        radio_done = self._radio_asked_after is not None or (self.access and self.adv_name)
-        return bool(self.settings and self.adv_interval and radio_done)
+        if not self.custom_firmware or self._radio_asked_after is not None:
+            return True  # eQ-3's firmware, or a radio that stays silent: nothing more to read
+        return bool(self.settings and self.adv_interval and self.access and self.adv_name)
 
     async def _async_ask(self, command: bytes, match) -> bytes:
         """Send a command and return the notification that answers it; raise if none comes."""
@@ -574,13 +573,13 @@ class Thermostat:
             await self._async_ask(bytes([PROP_ID_QUERY]), _is_info_reply)
         if not self.custom_firmware:
             return
-        await self._async_read_settings()
-        # Need the 2.0x radio too (PROTOCOL.md 5.6): one still on eQ-3's firmware drops them. After
+        # All need the 2.0x radio too (PROTOCOL.md 5.6): one still on eQ-3's firmware drops them. After
         # RADIO_SILENCES scans in a row with no answer (and only a missing answer, not a dropped
         # link or a refused key), they are not asked again for a day: each waits out a timeout.
         if self._radio_asked_after and datetime.now() < self._radio_asked_after:
             return
         try:
+            await self._async_read_settings()
             await self._async_ask(cfg.set_adv_interval(0), cfg.is_adv_interval_reply)
             await self._async_read_access()
             await self._async_ask(cfg.READ_NAME, lambda d: cfg.is_name_reply(d, 0x02))
