@@ -86,7 +86,7 @@ class BleakConnection:
         self._ble_device: BLEDevice | None = None
         self._connection_callbacks = []
         self._round_robin = 0
-        self._idle_handle = None  # TEST HA205: pending idle disconnect
+        self._idle_handle = None  # the pending idle disconnect
         # The encrypted channel, per link: the client it was opened on, its session nonce, the
         # command counter, and the reply being reassembled.
         self._sealed_conn: BleakClient | None = None
@@ -115,7 +115,8 @@ class BleakConnection:
         )
         self._terminate_event.set()
         self._notify_event.set()
-        # TEST HA205: an idle link was left open on unload/reload, holding the thermostat.
+        # Cancel the idle disconnect and close the link here, or an unload/reload leaves it open
+        # and holding the thermostat.
         self._cancel_idle()
         if self._conn is not None and self._conn.is_connected:
             self._hass.async_create_task(self._conn.disconnect())
@@ -345,7 +346,7 @@ class BleakConnection:
                 self._on_connection_event()
 
     async def _async_clear_gatt_cache(self):
-        """TEST HA194: forget the saved attribute table, on the live link where possible.
+        """Forget the saved attribute table, on the live link where possible.
 
         Home Assistant's client clears its own copy and, through an ESPHome proxy that supports it,
         the proxy's copy -- that part needs the link still up, which is why this runs before the
