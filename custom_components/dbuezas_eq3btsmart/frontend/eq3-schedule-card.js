@@ -15,7 +15,7 @@ const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thurs
 const MAX_PERIODS = 7; // the thermostat stores seven (temperature, until) pairs a day
 const STEP = 10; // minutes: the thermostat's time grid
 const END = 1440;
-const TEMP_MIN = 5, TEMP_MAX = 29.5;
+const TEMP_MIN = 4.5, TEMP_MAX = 30; // 4.5 is "off" and 30 "on", as on the thermostat
 
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
 const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
@@ -80,7 +80,7 @@ class Eq3ScheduleCard extends HTMLElement {
     if (!config.entity) throw new Error("Choose the thermostat's climate entity");
     const changed = !this._config || this._config.entity !== config.entity;
     this._config = config;
-    if (changed) { this._saved = null; this._week = null; this._loaded = null; }
+    if (changed) { this._saved = null; this._week = null; this._loaded = null; this._msg = null; this._error = null; }
     this._renderAll();
     this._load();
   }
@@ -120,14 +120,21 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _run(busyText, call, done) {
+    // An answer belongs to the thermostat it was asked of: if the card was pointed at another one
+    // meanwhile, the answer is dropped and the new one is read.
+    const entity = this._config.entity;
     this._busy = busyText;
     this._msg = null;
     this._error = null;
     this._renderAll();
     call()
-      .then((r) => done(r.week))
-      .catch((err) => { this._error = err.message || String(err); })
-      .finally(() => { this._busy = null; this._renderAll(); });
+      .then((r) => { if (this._config.entity === entity) done(r.week); })
+      .catch((err) => { if (this._config.entity === entity) this._error = err.message || String(err); })
+      .finally(() => {
+        this._busy = null;
+        this._renderAll();
+        if (this._loaded !== this._config.entity) this._load();
+      });
   }
 
   get _changed() {
@@ -137,6 +144,7 @@ class Eq3ScheduleCard extends HTMLElement {
   // ---- editing: every change keeps the day valid ----------------------------------------------------
 
   _edit(fn) {
+    if (this._busy) return; // what is being saved is what the thermostat will hold
     const day = this._week[this._day];
     fn(day);
     this._msg = null;
@@ -185,6 +193,7 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _copyTo(targets) {
+    if (this._busy) return;
     for (const d of targets) this._week[d] = clone(this._week[this._day]);
     this._msg = `Copied to ${targets.map((d) => DAY_NAMES[d]).join(", ")}. Save to send it.`;
     this._renderAll();
@@ -228,14 +237,15 @@ class Eq3ScheduleCard extends HTMLElement {
 
   _editorHtml() {
     const d = this._day, day = this._week[d];
+    const off = this._busy ? "disabled" : "";
     const periods = day.map((p, i) => {
       const from = i ? day[i - 1].until : "00:00";
       const last = i === day.length - 1;
       return `<div class="period">
         <span class="from">${from} –</span>
-        ${last ? `<span>24:00</span>` : `<input type="time" step="600" data-until="${i}" value="${p.until}">`}
-        <input type="number" min="${TEMP_MIN}" max="${TEMP_MAX}" step="0.5" data-temp="${i}" value="${p.temp}" aria-label="°C">
-        <button class="icon" data-remove="${i}" ${day.length <= 1 ? "disabled" : ""} title="Remove this period">✕</button>
+        ${last ? `<span>24:00</span>` : `<input type="time" step="600" data-until="${i}" value="${p.until}" ${off}>`}
+        <input type="number" min="${TEMP_MIN}" max="${TEMP_MAX}" step="0.5" data-temp="${i}" value="${p.temp}" aria-label="°C" ${off}>
+        <button class="icon" data-remove="${i}" ${day.length <= 1 || this._busy ? "disabled" : ""} title="Remove this period">✕</button>
       </div>`;
     }).join("");
     const copy = DAYS.filter((x) => x !== d).map((x) => `<label><input type="checkbox" data-copy="${x}">${DAY_NAMES[x].slice(0, 3)}</label>`).join("");
@@ -255,7 +265,7 @@ class Eq3ScheduleCard extends HTMLElement {
   _onClick(e) {
     const t = e.target.closest("[data-act],[data-day],[data-remove]");
     if (!t) return;
-    if (t.dataset.day) { this._day = t.dataset.day; this._renderAll(); return; }
+    if (t.dataset.day) { if (!this._busy) { this._day = t.dataset.day; this._renderAll(); } return; }
     if (t.dataset.remove !== undefined) { this._remove(Number(t.dataset.remove)); return; }
     const act = t.dataset.act;
     if (act === "reload") {

@@ -233,8 +233,13 @@ class Thermostat:
             _LOGGER.debug("[%s] Parsed status: %s", self.name, self._status)
 
         elif data[0] == PROP_SCHEDULE_RETURN:
-            parsed = self.parse_schedule(data)
-            self._schedule[parsed.day] = parsed
+            # For the Fetch Schedule button. A day can hold bytes this parser cannot take (a stray
+            # time past 24:00): that must not keep the answer from the one waiting for it.
+            try:
+                parsed = self.parse_schedule(data)
+                self._schedule[parsed.day] = parsed
+            except Exception as ex:  # noqa: BLE001
+                _LOGGER.debug("[%s] schedule answer not parsed: %s", self.name, ex)
 
         elif cfg.is_screen_reply(data):
             # Before the info reply, which also starts with 01 and is as long. Up to two a second

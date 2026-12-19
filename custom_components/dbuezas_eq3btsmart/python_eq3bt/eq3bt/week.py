@@ -33,14 +33,25 @@ def is_write_ack(data: bytes) -> bool:
 
 
 def decode_day(data: bytes) -> list[dict]:
-    """The periods of a `21 <day> <pairs>` answer, up to the first that runs to 24:00."""
-    periods = []
+    """The periods of a `21 <day> <pairs>` answer, settled into a day that can be written back.
+
+    The thermostat checks nothing, so a stored day can hold times that go back, or temperatures out
+    of range (a day written with too few pairs keeps buffer junk). As in the web app, the day ends at
+    the first time that does not move forward, and that period runs to 24:00; a pair whose
+    temperature is out of range ends it at the period before.
+    """
+    periods, last = [], 0
     for i in range(SLOTS):
         temp, until = data[2 + 2 * i] / 2, data[3 + 2 * i]
-        if until >= END or i == SLOTS - 1:
+        if periods and not 4.5 <= temp <= 30:  # junk: the period before runs to the end of the day
+            periods[-1]["until"] = "24:00"
+            break
+        temp = min(30.0, max(4.5, temp))
+        if until >= END or until <= last or i == SLOTS - 1:
             periods.append({"temp": temp, "until": "24:00"})
             break
         periods.append({"temp": temp, "until": _hhmm(until)})
+        last = until
     return periods
 
 

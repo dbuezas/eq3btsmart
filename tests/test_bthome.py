@@ -1229,3 +1229,19 @@ async def test_a_week_the_thermostat_cannot_store_is_refused(hass, valve, hass_w
 
 
 DAYS_ = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+async def test_a_malformed_stored_day_is_read_settled(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    # Thursday: 20:00, then a time that goes back; Friday: six pairs and buffer junk (0xFF, past 24:00).
+    valve.days[5] = bytes([34, 120, 42, 114] + [34, 144] * 5)
+    valve.days[6] = bytes([34, 36, 42, 132] + [34, 144] * 4 + [0xFF, 0xFF])
+    valve.days[2] = bytes([34, 36, 42, 132, 34, 140, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
+    result = await schedule(hass, hass_ws_client, "get")
+    week = result["result"]["week"]
+    assert week["thu"] == [{"temp": 17.0, "until": "20:00"}, {"temp": 21.0, "until": "24:00"}]
+    assert week["fri"] == DAY
+    assert week["mon"][-1] == {"temp": 17.0, "until": "24:00"}
+    # ...so the week, as read, can be saved back.
+    result = await schedule(hass, hass_ws_client, "set", week=week)
+    assert result["success"], result
