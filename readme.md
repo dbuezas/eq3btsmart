@@ -13,6 +13,15 @@ screen on a dashboard, its settings, its buttons as events, and text on its scre
 
 [Home Assistant Forum Post](https://community.home-assistant.io/t/eq3-bt-smart-thermostat-working-with-v-2022-7/476620)
 
+## Installation
+
+1. Click [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dbuezas&category=integration&repository=eq3btsmart)
+   (or in HACS: `⋮` > `Custom repositories`, add this repository's URL as an Integration), then `Download`.
+2. Restart Home Assistant.
+
+Without HACS: unzip `dbuezas_eq3btsmart.zip` from a [release](https://github.com/dbuezas/eq3btsmart/releases)
+into `/config/custom_components/dbuezas_eq3btsmart`, and restart Home Assistant.
+
 <p>
   <img src="https://raw.githubusercontent.com/dbuezas/eq3btsmart/main/images/screen-card.png" width="420" alt="The screen card: the thermostat's screen, live, with its buttons">
   <img src="https://raw.githubusercontent.com/dbuezas/eq3btsmart/main/images/schedule-card.png" width="300" alt="The schedule card: the weekly schedule, to see and edit">
@@ -34,15 +43,6 @@ screen on a dashboard, its settings, its buttons as events, and text on its scre
 | [Buttons and wheel as events](#settings-and-events), for automations | | ✓ |
 | [Text on the screen](#actions) | | ✓ |
 | [Encrypted commands with no pairing PIN](#the-encryption-key) | | ✓ |
-
-## Installation
-
-1. Click [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dbuezas&category=integration&repository=eq3btsmart)
-   (or in HACS: `⋮` > `Custom repositories`, add this repository's URL as an Integration), then `Download`.
-2. Restart Home Assistant.
-
-Without HACS: unzip `dbuezas_eq3btsmart.zip` from a [release](https://github.com/dbuezas/eq3btsmart/releases)
-into `/config/custom_components/dbuezas_eq3btsmart`, and restart Home Assistant.
 
 ## Adding a thermostat
 
