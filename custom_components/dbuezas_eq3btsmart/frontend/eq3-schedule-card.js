@@ -112,7 +112,17 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _save() {
-    this._run("Saving…", () => this._ws("set", { week: this._week }), (week) => {
+    // If the save fails part-way, some days may be stored already: the week is read again, so
+    // "saved" stays what the thermostat holds, and the edits stay on screen to try again.
+    const entity = this._config.entity;
+    const save = () => this._ws("set", { week: this._week }).catch(async (err) => {
+      try {
+        const week = (await this._ws("get")).week;
+        if (this._config.entity === entity) this._saved = week;
+      } catch (_) { /* the error below says enough */ }
+      throw err;
+    });
+    this._run("Saving…", save, (week) => {
       this._saved = week;
       this._week = clone(week);
       this._msg = "Saved. The thermostat follows it from its next switch point.";
@@ -207,6 +217,10 @@ class Eq3ScheduleCard extends HTMLElement {
       this._root = this.attachShadow({ mode: "open" });
       this._root.addEventListener("click", (e) => this._onClick(e));
       this._root.addEventListener("change", (e) => this._onChange(e));
+      // A time box fires "change" after each of its fields; redrawing then would drop the focus
+      // half-way through typing. So a time counts when the box is left, or on Enter.
+      this._root.addEventListener("focusout", (e) => this._onTimeDone(e));
+      this._root.addEventListener("keydown", (e) => { if (e.key === "Enter") this._onTimeDone(e); });
     }
     const state = this._hass && this._hass.states[this._config.entity];
     const name = this._config.name || (state && state.attributes.friendly_name) || this._config.entity;
@@ -280,10 +294,15 @@ class Eq3ScheduleCard extends HTMLElement {
     }
   }
 
+  _onTimeDone(e) {
+    const t = e.target;
+    if (t.dataset && t.dataset.until !== undefined && t.value && t.value !== this._week[this._day][Number(t.dataset.until)].until)
+      this._setUntil(Number(t.dataset.until), t.value);
+  }
+
   _onChange(e) {
     const t = e.target;
-    if (t.dataset.until !== undefined) this._setUntil(Number(t.dataset.until), t.value);
-    else if (t.dataset.temp !== undefined) this._setTemp(Number(t.dataset.temp), t.value);
+    if (t.dataset.temp !== undefined) this._setTemp(Number(t.dataset.temp), t.value);
   }
 }
 
