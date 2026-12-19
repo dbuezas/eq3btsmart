@@ -21,7 +21,8 @@ def _thermostats(hass: HomeAssistant, call: ServiceCall) -> list[Thermostat]:
     found = []
     for device_id in call.data[ATTR_DEVICE_ID]:
         device = registry.async_get(device_id)
-        for entry_id in device.config_entries if device else ():
+        # A device has one config entry; `config_entries` is deprecated (gone in 2027.10).
+        for entry_id in [device.config_entry_id] if device else ():
             if thermostat := hass.data.get(DOMAIN, {}).get(entry_id):
                 found.append(thermostat)
     if not found:

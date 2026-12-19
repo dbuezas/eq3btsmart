@@ -67,6 +67,11 @@ async def async_setup_entry(
     )
 
 
+# Home Assistant 2026.11 renamed the climate temperatures to native_* (the old names stop working in
+# 2027.11). The new names are the ones written below; an older Home Assistant gets the old ones too.
+NATIVE_NAMES = hasattr(ClimateEntity, "native_target_temperature")
+
+
 class EQ3Climate(EQ3Entity, ClimateEntity):
     """Representation of an eQ-3 Bluetooth Smart thermostat."""
 
@@ -91,7 +96,9 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
             | ClimateEntityFeature.TURN_ON
             | ClimateEntityFeature.TURN_OFF  # Home Assistant's own turn_off sets HVACMode.OFF
         )
-        self._attr_temperature_unit = UnitOfTemperature.CELSIUS
+        self._attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+        if not NATIVE_NAMES:
+            self._attr_temperature_unit = UnitOfTemperature.CELSIUS
         self._attr_precision = PRECISION_TENTHS
         self._attr_hvac_modes = list(HA_TO_EQ_HVAC)
         self._attr_min_temp = EQ3BT_OFF_TEMP
@@ -164,7 +171,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         return HVACAction.HEATING
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         """The external sensor's temperature if one is set, else the thermostat's own.
 
         Without BTHome (stock firmware) the thermostat has no room temperature to give: like Home
@@ -181,10 +188,14 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
             return None
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         """Return the temperature we try to reach."""
         # What was asked for shows at once, until the thermostat reports it.
         return self._target_temperature_to_set
+
+    if not NATIVE_NAMES:
+        current_temperature = native_current_temperature
+        target_temperature = native_target_temperature
 
     async def async_set_temperature(self, **kwargs):
         """Set new target temperature."""
