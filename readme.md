@@ -22,11 +22,6 @@ screen on a dashboard, its settings, its buttons as events, and text on its scre
 Without HACS: unzip `dbuezas_eq3btsmart.zip` from a [release](https://github.com/dbuezas/eq3btsmart/releases)
 into `/config/custom_components/dbuezas_eq3btsmart`, and restart Home Assistant.
 
-<p>
-  <img src="https://raw.githubusercontent.com/dbuezas/eq3btsmart/main/images/screen-card.png" width="420" alt="The screen card: the thermostat's screen, live, with its buttons">
-  <img src="https://raw.githubusercontent.com/dbuezas/eq3btsmart/main/images/schedule-card.png" width="300" alt="The schedule card: the weekly schedule, to see and edit">
-</p>
-
 ## What you get
 
 | | eQ-3 firmware | 2.0x firmware |
@@ -90,6 +85,8 @@ button on it.
 
 ### The screen card
 
+<img src="https://raw.githubusercontent.com/dbuezas/eq3btsmart/main/images/screen-card.png" width="420" alt="The screen card: the thermostat's screen, live, with its buttons">
+
 ```yaml
 type: custom:eq3-screen-card
 entity: climate.living_thermostat  # optional
@@ -100,6 +97,8 @@ a button to press it, hold it for a long press, or hold MODE and COMFORT togethe
 lock. A screen left with no press for 10 minutes pauses, to save the battery.
 
 ### The schedule card
+
+<img src="https://raw.githubusercontent.com/dbuezas/eq3btsmart/main/images/schedule-card.png" width="360" alt="The schedule card: the weekly schedule, to see and edit">
 
 ```yaml
 type: custom:eq3-schedule-card
