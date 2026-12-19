@@ -14,7 +14,7 @@ SHOW_TEXT = "show_text"
 CLEAR_TEXT = "clear_text"
 
 # Only the 2.0x radio knows the length of cmd 0x0F (its relay table); eQ-3's radio drops it unanswered.
-NO_TEXT_ANSWER = "out of reach, or its radio is not on the 2.0x firmware"
+NO_TEXT_ANSWER = "out of reach, or not on the 2.0x firmware"
 
 TARGET = {vol.Required(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
 
