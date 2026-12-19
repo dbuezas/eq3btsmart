@@ -955,3 +955,23 @@ async def test_a_dropped_link_does_not_silence_the_radio(hass, valve):
     await hass.data["climate"].get_entity(CLIMATE).async_scan()
     await hass.async_block_till_done()
     assert state(hass, "text.trv_bluetooth_name") == "TRV"  # asked again on the next scan
+
+
+async def test_with_bthome_a_failed_settings_read_is_tried_again_soon(hass, valve):
+    original = valve.answer
+
+    def broken(value):
+        if value[0] == 0x22:
+            raise Exception("GATT Protocol Error: Unlikely Error")
+        return original(value)
+
+    valve.answer = broken
+    await setup_trv(hass)
+    await broadcast(hass, flags())
+    assert state(hass, "select.trv_broadcast_interval") == "unavailable"
+    valve.answer = original
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=20, seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert state(hass, "select.trv_broadcast_interval") == "1 s"

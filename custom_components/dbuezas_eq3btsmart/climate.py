@@ -137,9 +137,9 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     async def _async_scan_loop(self, now=None):
         await self.async_scan()
         if self._platform_state != EntityPlatformState.REMOVED:
-            # Once a day with BTHome; every 10 minutes without it, or while the firmware is unknown
-            # (so a first read that failed does not leave the settings out for a day).
-            known = self._thermostat.advertising is not None and self._thermostat.custom_firmware is not None
+            # Once a day with BTHome; every 10 minutes without it, or while the firmware or a setting
+            # is not read yet (so a read that failed does not leave them out for a day).
+            known = self._thermostat.advertising is not None and self._thermostat.config_read
             interval = SCAN_INTERVAL if known else SCAN_INTERVAL_WITHOUT_BTHOME
             self._cancel_timer = async_call_later(self.hass, interval, self._async_scan_loop)
 

@@ -533,6 +533,16 @@ class Thermostat:
         """True on the 2.0x firmware, False on eQ-3's, None until asked."""
         return self._device_data.version >= 200 if self._device_data else None
 
+    @property
+    def config_read(self) -> bool:
+        """The firmware is known, and on 2.0x every setting was read (or the radio is eQ-3's)."""
+        if self.custom_firmware is None:
+            return False
+        if not self.custom_firmware:
+            return True
+        radio_done = self._radio_asked_after is not None or (self.access and self.adv_name)
+        return bool(self.settings and self.adv_interval and radio_done)
+
     async def _async_ask(self, command: bytes, match) -> bytes:
         """Send a command and return the notification that answers it; raise if none comes."""
         future = asyncio.get_running_loop().create_future()
