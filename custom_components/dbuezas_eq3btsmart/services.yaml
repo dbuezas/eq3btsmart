@@ -127,3 +127,28 @@ set_schedule:
       name: "Then change to"
       default: 17
       selector: *temp_selector
+set_pairing_pin:
+  name: Set the pairing PIN (2.0x firmware)
+  description: >-
+    The six digits a phone must enter to pair. 000000 forgets the stored PIN. Phones already
+    paired keep working; "Unpair all" throws them off. Whether the PIN is asked at all is the
+    "Ask for a pairing PIN" switch.
+  target:
+    device:
+      integration: dbuezas_eq3btsmart
+  fields:
+    pin:
+      name: PIN
+      required: true
+      example: "123456"
+      selector:
+        text:
+
+unpair_all:
+  name: Unpair all phones (2.0x firmware)
+  description: >-
+    Forget every paired phone. Nothing is disconnected now; the next connection of each phone
+    has to pair again. The encryption key is not touched.
+  target:
+    device:
+      integration: dbuezas_eq3btsmart

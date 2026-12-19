@@ -21,6 +21,9 @@ from pytest_homeassistant_custom_component.common import (
 DOMAIN = "dbuezas_eq3btsmart"
 MAC = "00:1A:22:AA:BB:CC"
 CLIMATE = "climate.trv"
+# What a scan of a 2.0x thermostat sends: the status, then its settings (PROTOCOL.md 5.3, 5.6).
+SCAN = [0x03, 0x16, 0x22, 0x51, 0x5B]
+LIB = "custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt"
 REQUEST = f"custom_components.{DOMAIN}.python_eq3bt.eq3bt.bleakconnection.BleakConnection.async_make_request"
 
 
@@ -44,6 +47,18 @@ class Valve:
 
     def __init__(self):
         self.commands = []
+        self.version = 0xCA  # 202, the 2.0x firmware; 148 is eQ-3's
+        # The 0x16 reply after 01 16, in PROTOCOL.md's order: comfort, eco, offset, window temp and
+        # time, boost minutes and percent, screen mask and seconds, contrast, autodetect, descaling.
+        self.settings = bytearray([42, 34, 7, 24, 3, 5, 80, 0x0F, 3, 4, 1, 0, 0])
+        self.adv_interval = 2
+        self.access_flags = 0b01  # broadcast on, no PIN gate
+        self.name = b"TRV"
+        self.key_in_force = False
+        self.refuse = set()  # command ids answered 01 <id> FF
+        self.name_result = 0
+        self.radio = True  # False: the radio is still eQ-3's and drops 51 and 5B
+        self.push_first = False
 
     async def request(self, connection, value):
         if self.gates:
@@ -51,13 +66,64 @@ class Valve:
         if not self.reachable:
             raise Exception("Device not found")
         self.commands.append(bytes(value))
-        if value[0] == 0x00:
-            connection._callback(bytearray(b"\x01\xca\0\0" + b"1234567890" + b"\0"))
+        reply = self.answer(bytes(value))
+        if reply is not None:
+            if self.push_first:
+                # The once-a-second status push ends the request; the answer comes a moment later.
+                connection._callback(bytearray(self.status()))
+                asyncio.get_running_loop().call_later(0.01, connection._callback, bytearray(reply))
+                return
+            connection._callback(bytearray(reply))
             return
         if value[0] == 0x41 or (value[0] == 0x40 and value[1] & 0x40):
             self.target = (value[1] & 0x3F) / 2
-        status = [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
-        connection._callback(bytearray(status))
+        connection._callback(bytearray(self.status()))
+
+    def status(self):
+        return [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
+
+    def answer(self, value):
+        """The answers of the commands that do not answer with a status, as the firmware sends them."""
+        tagged = lambda *payload: bytes([1, value[0], *payload]).ljust(15, b"\0")  # noqa: E731
+        if value[0] == 0x00:
+            return bytes([1, self.version, 0, 0]) + b"1234567890" + b"\0"
+        if self.version < 200 and value[0] not in (0x03, 0x11, 0x13, 0x14, 0x20, 0x40, 0x41, 0x45, 0x80):
+            raise TimeoutError  # eQ-3's firmware drops what it does not know
+        if value[0] >= 0x15 and value[0] not in (0x40, 0x41, 0x45, 0x80) and not self.radio:
+            return None  # dropped by eQ-3's radio: only the status push comes
+        setters = {0x0E: (5, 2), 0x15: (7, 2), 0x1A: (9, 1), 0xE0: (10, 1), 0x17: (11, 2)}
+        if value[0] in setters and value[0] in self.refuse:
+            return tagged(*[0xFF] * setters[value[0]][1])
+        if value[0] in setters:
+            offset, n = setters[value[0]]
+            self.settings[offset : offset + n] = value[1 : 1 + n]
+            return tagged()
+        if value[0] == 0x16:
+            return tagged(*self.settings)
+        if value[0] == 0x22:
+            self.adv_interval = value[1] or self.adv_interval
+            return tagged(self.adv_interval)
+        if value[0] == 0x1D and 0x1D in self.refuse:
+            return tagged(value[1], 0xFF)
+        if value[0] == 0x1D:
+            bit = 1 << (value[1] - 1)
+            self.access_flags = self.access_flags | bit if value[2] else self.access_flags & ~bit
+            return tagged(value[1], value[2])
+        if value[0] in (0x1B, 0x1E, 0x1F):
+            return tagged(0xFF if value[0] in self.refuse else 0)
+        if value == bytes([0x51, 0x02]):
+            key = int(self.key_in_force)
+            return bytes([0x51, 0x02, key, key, 1, self.access_flags, 0]) + bytes.fromhex(MAC.replace(":", ""))
+        if value[0] == 0x5B and value[1] == 0x01 and self.name_result:
+            return bytes([0x5B, 0x01, self.name_result, 24]) + self.name
+        if value[0] == 0x5B:
+            if value[1] == 0x00:
+                self.staged = getattr(self, "staged", bytearray(32))
+                self.staged[value[2] : value[2] + 8] = value[3:11]
+            elif value[1] == 0x01:
+                self.name = bytes(getattr(self, "staged", bytearray(32))[: value[2]])
+            return bytes([0x5B, value[1], 0, 24]) + self.name
+        return None
 
 
 @pytest.fixture
@@ -175,7 +241,7 @@ async def test_failed_off_shows_the_reported_target_and_is_not_retried(hass, val
     await after_two_minutes(hass)
     await hass.data["climate"].get_entity(CLIMATE).async_scan()
     await hass.async_block_till_done()
-    assert [c[0] for c in valve.commands[commands:]] == [0x03]  # only the read
+    assert [c[0] for c in valve.commands[commands:]] == SCAN  # only the reads
     assert valve.target == 20
 
 
@@ -470,7 +536,7 @@ async def test_the_first_read_waits_until_the_thermostat_is_seen(hass, valve):
     assert valve.commands == []
     await advertise(hass)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert {c[0] for c in valve.commands} == {0x00, 0x03}  # serial and status
+    assert {c[0] for c in valve.commands} == {0x00, *SCAN}  # serial, status and settings
 
 
 async def test_an_older_request_does_not_bring_back_its_target(hass, valve):
@@ -558,7 +624,7 @@ async def test_with_bthome_it_is_read_once_a_day(hass, valve):
     assert len(valve.commands) == commands
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(days=1, minutes=11))
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert [c[0] for c in valve.commands[commands:]] == [0x03]
+    assert [c[0] for c in valve.commands[commands:]] == SCAN
 
 
 async def test_preset_none_ends_boost_and_away(hass, valve):
@@ -657,3 +723,280 @@ async def test_a_key_bthome_cannot_use_is_reported_once(hass, valve, caplog):
     assert hass.config_entries.async_entry_for_domain_unique_id("bthome", MAC) is None
     assert [f["step_id"] for f in bthome_flows(hass)] == ["get_encryption_key"]  # left to a person
     assert caplog.text.count("not the key the thermostat has") == 1
+
+
+# ---- the 2.0x firmware's settings -----------------------------------------------------------------
+
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError  # noqa: E402
+
+
+def state(hass, entity_id):
+    return hass.states.get(entity_id).state
+
+
+async def set_entity(hass, domain, service, entity_id, **data):
+    await hass.services.async_call(domain, service, {"entity_id": entity_id, **data}, blocking=True)
+    await hass.async_block_till_done()
+
+
+def sent_after(valve, count):
+    return [c.hex() for c in valve.commands[count:]]
+
+
+async def test_the_settings_are_read_and_shown(hass, valve):
+    await setup_trv(hass)
+    assert state(hass, "number.trv_boost_duration") == "5"
+    assert state(hass, "number.trv_boost_valve_opening") == "80"
+    assert state(hass, "number.trv_display_contrast") == "4"
+    assert state(hass, "number.trv_idle_screen_rotation") == "3"
+    assert state(hass, "select.trv_descaling") == "Every week"
+    assert state(hass, "select.trv_top_bar") == "Schedule"
+    assert state(hass, "select.trv_broadcast_interval") == "1 s"
+    for screen in ("target", "room_temperature", "clock", "valve"):
+        assert state(hass, f"switch.trv_idle_screen_{screen}") == "on"
+    assert state(hass, "switch.trv_window_auto_detect") == "on"
+    assert state(hass, "switch.trv_skip_descaling_on_low_battery") == "off"
+    assert state(hass, "switch.trv_ask_for_a_pairing_pin") == "off"
+    assert state(hass, "text.trv_bluetooth_name") == "TRV"
+    entity = er.async_get(hass).async_get("number.trv_display_contrast")
+    assert entity.entity_category == er.EntityCategory.CONFIG
+
+
+async def test_eq3_firmware_gets_no_settings_and_is_not_asked(hass, valve):
+    valve.version = 148
+    await setup_trv(hass, bthome=False)
+    assert hass.states.get("number.trv_display_contrast") is None
+    assert hass.states.get("button.trv_find_me") is None
+    assert {c[0] for c in valve.commands} == {0x00, 0x03}
+
+
+async def test_a_padded_answer_is_not_taken_for_the_version(hass, valve):
+    await setup_trv(hass)
+    await set_entity(hass, "number", "set_value", "number.trv_display_contrast", value=6)
+    thermostat = hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))]
+    assert thermostat.firmware_version == "202"  # 01 1A 00 00 ... is an answer, not a version
+
+
+async def test_changing_one_value_of_a_pair_keeps_the_other(hass, valve):
+    await setup_trv(hass)
+    count = len(valve.commands)
+    await set_entity(hass, "number", "set_value", "number.trv_boost_duration", value=10)
+    assert sent_after(valve, count) == ["16", "0e0a50", "16"]  # read, 80 % kept, read back
+    assert state(hass, "number.trv_boost_duration") == "10"
+    count = len(valve.commands)
+    await set_entity(hass, "select", "select_option", "select.trv_descaling", option="Never")
+    assert sent_after(valve, count) == ["16", "170300", "16"]
+    assert state(hass, "select.trv_descaling") == "Never"
+
+
+async def test_the_idle_screens_and_the_top_bar_share_one_mask(hass, valve):
+    await setup_trv(hass)
+    await set_entity(hass, "select", "select_option", "select.trv_top_bar", option="Valve")
+    assert valve.settings[7] == 0x1F
+    await set_entity(hass, "switch", "turn_off", "switch.trv_idle_screen_clock")
+    assert valve.settings[7] == 0x1B  # the bar bit is kept
+    assert state(hass, "select.trv_top_bar") == "Valve"
+    assert state(hass, "switch.trv_idle_screen_clock") == "off"
+
+
+async def test_the_broadcast_interval(hass, valve):
+    await setup_trv(hass)
+    count = len(valve.commands)
+    await set_entity(hass, "select", "select_option", "select.trv_broadcast_interval", option="2 s")
+    assert sent_after(valve, count) == ["2203"]
+    assert state(hass, "select.trv_broadcast_interval") == "2 s"
+
+
+async def test_the_pin_gate_needs_the_encryption_key(hass, valve):
+    entry = await setup_trv(hass)
+    count = len(valve.commands)
+    with pytest.raises(HomeAssistantError, match="encryption key"):
+        await set_entity(hass, "switch", "turn_on", "switch.trv_ask_for_a_pairing_pin")
+    assert len(valve.commands) == count
+    valve.key_in_force = True
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "conf_encryption_key": "ab" * 16})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    count = len(valve.commands)
+    await set_entity(hass, "switch", "turn_on", "switch.trv_ask_for_a_pairing_pin")
+    assert sent_after(valve, count) == ["5102", "1d0201", "5102"]  # asks whether a key is in force
+    assert state(hass, "switch.trv_ask_for_a_pairing_pin") == "on"
+
+
+async def test_the_bluetooth_name(hass, valve):
+    await setup_trv(hass)
+    count = len(valve.commands)
+    await set_entity(hass, "text", "set_value", "text.trv_bluetooth_name", value="Living room")
+    raw = b"Living room".ljust(16, b"\0")
+    assert sent_after(valve, count) == [
+        (b"\x5b\x00\x00" + raw[:8]).hex(), (b"\x5b\x00\x08" + raw[8:]).hex(), "5b010ba5"
+    ]
+    assert state(hass, "text.trv_bluetooth_name") == "Living room"
+    with pytest.raises(HomeAssistantError, match="24 bytes"):
+        await set_entity(hass, "text", "set_value", "text.trv_bluetooth_name", value="é" * 13)
+
+
+async def test_find_me_plays_the_trill(hass, valve):
+    await setup_trv(hass)
+    count = len(valve.commands)
+    await set_entity(hass, "button", "press", "button.trv_find_me")
+    assert sent_after(valve, count) == ["1b01"]
+
+
+async def test_pairing_pin_and_unpair_actions(hass, valve):
+    entry = await setup_trv(hass)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    count = len(valve.commands)
+    await hass.services.async_call(DOMAIN, "set_pairing_pin", {"device_id": device.id, "pin": "123456"}, blocking=True)
+    await hass.services.async_call(DOMAIN, "unpair_all", {"device_id": device.id}, blocking=True)
+    assert sent_after(valve, count) == ["1e123456", "1fa5"]
+    with pytest.raises(Exception):
+        await hass.services.async_call(DOMAIN, "set_pairing_pin", {"device_id": device.id, "pin": "12a456"}, blocking=True)
+
+
+async def test_the_actions_refuse_eq3_firmware(hass, valve):
+    valve.version = 148
+    entry = await setup_trv(hass, bthome=False)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    with pytest.raises(ServiceValidationError, match="not on the 2.0x firmware"):
+        await hass.services.async_call(DOMAIN, "unpair_all", {"device_id": device.id}, blocking=True)
+
+
+async def test_the_other_value_of_a_pair_is_read_fresh(hass, valve):
+    await setup_trv(hass)
+    valve.settings[8] = 7  # the rotation, changed in the web app since the last read
+    await set_entity(hass, "switch", "turn_off", "switch.trv_idle_screen_clock")
+    assert valve.settings[7:9] == bytearray([0x0B, 7])
+
+
+async def test_a_key_only_bthome_has_does_not_allow_the_pin_gate(hass, valve):
+    valve.key_in_force = True
+    await setup(hass, "bthome", data={"bindkey": "ab" * 16})
+    await setup_trv(hass, bthome=False)
+    with pytest.raises(HomeAssistantError, match="encryption key"):
+        await set_entity(hass, "switch", "turn_on", "switch.trv_ask_for_a_pairing_pin")
+
+
+async def test_refusals_are_reported(hass, valve):
+    entry = await setup_trv(hass)
+    valve.name_result = 1
+    with pytest.raises(HomeAssistantError, match="may not be aired"):
+        await set_entity(hass, "text", "set_value", "text.trv_bluetooth_name", value="X")
+    valve.refuse = {0x1E}
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await hass.services.async_call(DOMAIN, "set_pairing_pin", {"device_id": device.id, "pin": "123456"}, blocking=True)
+
+
+async def test_a_failed_settings_read_does_not_hide_the_thermostat(hass, valve):
+    await setup_trv(hass, bthome=False)
+    original = valve.answer
+
+    def no_settings(value):
+        if value[0] == 0x16:
+            raise TimeoutError
+        return original(value)
+
+    valve.answer = no_settings
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    assert state(hass, CLIMATE) != "unavailable"
+
+
+async def test_a_stock_radio_is_asked_three_times(hass, valve, monkeypatch):
+    monkeypatch.setattr(f"{LIB}.eq3btsmart.REPLY_TIMEOUT", 0.05)
+    valve.radio = False
+    await setup_trv(hass, bthome=False)
+    for _ in range(4):
+        await hass.data["climate"].get_entity(CLIMATE).async_scan()
+        await hass.async_block_till_done()
+    assert [c[0] for c in valve.commands].count(0x16) == 3  # then left alone for a day
+    assert {0x22, 0x51, 0x5B} & {c[0] for c in valve.commands} == set()
+    assert state(hass, CLIMATE) != "unavailable"
+    assert hass.data["climate"].get_entity(CLIMATE)._thermostat.config_read  # back to daily scans
+
+
+async def test_a_status_push_ahead_of_the_answer_is_not_the_answer(hass, valve):
+    entry = await setup_trv(hass)
+    valve.push_first = True
+    valve.settings[7:9] = bytearray([0x09, 7])  # the valve screen and 7 s, set in the web app
+    await set_entity(hass, "switch", "turn_on", "switch.trv_idle_screen_clock")
+    assert valve.settings[7:9] == bytearray([0x0D, 7])  # both kept
+    valve.refuse = {0x1F}
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await hass.services.async_call(DOMAIN, "unpair_all", {"device_id": device.id}, blocking=True)
+
+
+async def test_two_changes_at_once_both_stay(hass, valve):
+    await setup_trv(hass)
+    valve.push_first = True  # answers come late, so the two calls overlap
+    valve.settings[7] = 0x03
+    await asyncio.gather(
+        set_entity(hass, "switch", "turn_on", "switch.trv_idle_screen_clock"),
+        set_entity(hass, "switch", "turn_on", "switch.trv_idle_screen_valve"),
+    )
+    assert valve.settings[7] == 0x0F
+
+
+async def test_a_refused_setting_is_reported(hass, valve):
+    await setup_trv(hass)
+    valve.refuse = {0x17}
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await set_entity(hass, "select", "select_option", "select.trv_descaling", option="Never")
+    assert state(hass, "select.trv_descaling") == "Every week"
+
+
+async def test_a_dropped_link_does_not_silence_the_radio(hass, valve):
+    original = valve.answer
+
+    def dropped(value):
+        if value[0] == 0x51:
+            raise Exception("Device not found")
+        return original(value)
+
+    valve.answer = dropped
+    await setup_trv(hass, bthome=False)
+    assert state(hass, "text.trv_bluetooth_name") == "unavailable"
+    valve.answer = original
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    assert state(hass, "text.trv_bluetooth_name") == "TRV"  # asked again on the next scan
+
+
+async def test_with_bthome_a_failed_settings_read_is_tried_again_soon(hass, valve):
+    original = valve.answer
+
+    def broken(value):
+        if value[0] == 0x22:
+            raise Exception("GATT Protocol Error: Unlikely Error")
+        return original(value)
+
+    valve.answer = broken
+    await setup_trv(hass)
+    await broadcast(hass, flags())
+    assert state(hass, "select.trv_broadcast_interval") == "unavailable"
+    valve.answer = original
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=20, seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert state(hass, "select.trv_broadcast_interval") == "1 s"
+
+
+async def test_a_refused_pin_gate_is_reported(hass, valve):
+    entry = await setup_trv(hass)
+    valve.key_in_force = True
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "conf_encryption_key": "ab" * 16})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    valve.refuse = {0x1D}
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await set_entity(hass, "switch", "turn_on", "switch.trv_ask_for_a_pairing_pin")
+
+
+async def test_set_away_until_on_a_device_with_setting_switches(hass, valve):
+    entry = await setup_trv(hass)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    await hass.services.async_call(
+        DOMAIN, "set_away_until",
+        {"device_id": device.id, "away_until": "2030-01-01 12:00", "temperature": 12}, blocking=True,
+    )

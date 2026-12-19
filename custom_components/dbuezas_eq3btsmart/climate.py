@@ -137,7 +137,10 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     async def _async_scan_loop(self, now=None):
         await self.async_scan()
         if self._platform_state != EntityPlatformState.REMOVED:
-            interval = SCAN_INTERVAL if self._thermostat.advertising is not None else SCAN_INTERVAL_WITHOUT_BTHOME
+            # Once a day with BTHome; every 10 minutes without it, or while the firmware or a setting
+            # is not read yet (so a read that failed does not leave them out for a day).
+            known = self._thermostat.advertising is not None and self._thermostat.config_read
+            interval = SCAN_INTERVAL if known else SCAN_INTERVAL_WITHOUT_BTHOME
             self._cancel_timer = async_call_later(self.hass, interval, self._async_scan_loop)
 
     @callback
@@ -338,3 +341,9 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
                 self._thermostat.name,
                 ex,
             )
+            return  # not reached: the settings would only wait out a second timeout
+        # Apart: a failed settings read must not mark a thermostat whose status was read as lost.
+        try:
+            await self._thermostat.async_read_config()  # the version once; the 2.0x settings
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.warning("[%s] Error reading the settings: %s", self._thermostat.name, ex)
