@@ -57,6 +57,7 @@ class Valve:
         self.refuse = set()  # command ids answered 01 <id> FF
         self.name_result = 0
         self.radio = True  # False: the radio is still eQ-3's and drops 51 and 5B
+        self.push_first = False
 
     async def request(self, connection, value):
         if self.gates:
@@ -66,12 +67,19 @@ class Valve:
         self.commands.append(bytes(value))
         reply = self.answer(bytes(value))
         if reply is not None:
+            if self.push_first:
+                # The once-a-second status push ends the request; the answer comes a moment later.
+                connection._callback(bytearray(self.status()))
+                asyncio.get_running_loop().call_later(0.01, connection._callback, bytearray(reply))
+                return
             connection._callback(bytearray(reply))
             return
         if value[0] == 0x41 or (value[0] == 0x40 and value[1] & 0x40):
             self.target = (value[1] & 0x3F) / 2
-        status = [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
-        connection._callback(bytearray(status))
+        connection._callback(bytearray(self.status()))
+
+    def status(self):
+        return [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
 
     def answer(self, value):
         """The answers of the commands that do not answer with a status, as the firmware sends them."""
@@ -805,7 +813,7 @@ async def test_the_pin_gate_needs_the_encryption_key(hass, valve):
     await hass.async_block_till_done(wait_background_tasks=True)
     count = len(valve.commands)
     await set_entity(hass, "switch", "turn_on", "switch.trv_ask_for_a_pairing_pin")
-    assert sent_after(valve, count) == ["1d0201", "5102"]
+    assert sent_after(valve, count) == ["5102", "1d0201", "5102"]  # asks whether a key is in force
     assert state(hass, "switch.trv_ask_for_a_pairing_pin") == "on"
 
 
@@ -897,3 +905,15 @@ async def test_a_stock_radio_is_asked_once(hass, valve):
     assert [c[0] for c in valve.commands].count(0x51) == 1
     assert 0x5B not in [c[0] for c in valve.commands]
     assert state(hass, "number.trv_display_contrast") == "4"  # the thermostat's own settings still
+
+
+async def test_a_status_push_ahead_of_the_answer_is_not_the_answer(hass, valve):
+    entry = await setup_trv(hass)
+    valve.push_first = True
+    valve.settings[7:9] = bytearray([0x09, 7])  # the valve screen and 7 s, set in the web app
+    await set_entity(hass, "switch", "turn_on", "switch.trv_idle_screen_clock")
+    assert valve.settings[7:9] == bytearray([0x0D, 7])  # both kept
+    valve.refuse = {0x1F}
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await hass.services.async_call(DOMAIN, "unpair_all", {"device_id": device.id}, blocking=True)

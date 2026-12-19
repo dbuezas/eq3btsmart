@@ -341,6 +341,7 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
                 self._thermostat.name,
                 ex,
             )
+            return  # not reached: the settings would only wait out a second timeout
         # Apart: a failed settings read must not mark a thermostat whose status was read as lost.
         try:
             await self._thermostat.async_read_config()  # the version once; the 2.0x settings

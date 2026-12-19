@@ -165,9 +165,10 @@ class IdleScreen(SettingSwitch):
         return settings and bool(settings.screen_mask & self._bit)
 
     async def _set(self, on: bool) -> None:
-        mask = self._thermostat.settings.screen_mask
-        mask = mask | self._bit if on else mask & ~self._bit
-        await self._thermostat.async_change_settings(screen_mask=mask)
+        bit = self._bit  # applied to the mask as read now, so the other bits are the thermostat's
+        await self._thermostat.async_change_settings(
+            screen_mask=lambda mask: mask | bit if on else mask & ~bit
+        )
 
 
 class SettingFlag(SettingSwitch):
@@ -200,11 +201,17 @@ class PinGate(SettingSwitch):
     async def _set(self, on: bool) -> None:
         # The gate shuts the plain channel at once, this link included: without the encrypted
         # channel this integration would lock itself out (PROTOCOL.md, "1D 02 01 gates the link").
-        if on and not self._thermostat.encrypted:
-            raise HomeAssistantError(
-                "Turning the pairing PIN on would lock this integration out of the thermostat. "
-                "Set its encryption key in this integration's options first."
-            )
+        if on:
+            if not self._thermostat.uses_key_from_options():
+                raise HomeAssistantError(
+                    "Turning the pairing PIN on would lock this integration out of the thermostat. "
+                    "Set its encryption key in this integration's options first."
+                )
+            if not (await self._thermostat.async_read_access()).key_in_force:
+                raise HomeAssistantError(
+                    "The thermostat holds no encryption key, so the pairing PIN would lock this "
+                    "integration out. Set the key on the thermostat with the web app first."
+                )
         await self._thermostat.async_set_bluetooth(cfg.BLUETOOTH_PIN_GATE, on)
 
 

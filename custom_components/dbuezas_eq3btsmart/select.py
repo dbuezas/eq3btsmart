@@ -71,10 +71,10 @@ class TopBar(Base):
         return settings and int(bool(settings.screen_mask & cfg.SCREEN_BAR_VALVE))
 
     async def async_select_option(self, option: str) -> None:
-        mask = self._thermostat.settings.screen_mask & ~cfg.SCREEN_BAR_VALVE
-        if option == "Valve":
-            mask |= cfg.SCREEN_BAR_VALVE
-        await self._thermostat.async_change_settings(screen_mask=mask)
+        valve = option == "Valve"  # applied to the mask as read now, so the screens are kept
+        await self._thermostat.async_change_settings(
+            screen_mask=lambda mask: mask | cfg.SCREEN_BAR_VALVE if valve else mask & ~cfg.SCREEN_BAR_VALVE
+        )
 
 
 class BroadcastInterval(Base):
