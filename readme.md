@@ -142,7 +142,7 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   ```
 
   Opening the card does not connect to the thermostat: it shows the week Home Assistant last read
-  or saved. "Read from the thermostat" loads it again over Bluetooth.
+  or saved. "Read" loads it again over Bluetooth.
 
   Presets are whole weeks saved by name in Home Assistant, shared by all thermostats: read one
   thermostat's week, "Save as preset", pick another thermostat, tap the preset, and Save.

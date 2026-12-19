@@ -10,7 +10,7 @@
  * week (`saved`) and the one on screen (`week`) are the only state; "changed" is derived from them.
  *
  * Opening the card does not connect to the thermostat: it shows the week Home Assistant last read
- * or saved. Only "Read from the thermostat" and "Save" use Bluetooth.
+ * or saved. Only "Read" and "Save" use Bluetooth.
  */
 const DOMAIN = "dbuezas_eq3btsmart";
 
@@ -47,14 +47,22 @@ const FACTORY_DAY = [
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 // 5 °C blue to 29.5 °C red, through the middle at about 18 °C.
+// Cool to warm, muted, between fixed stops: a blue for setback, sand around 19 °C, terracotta warm.
+const COLOR_STOPS = [[5, [66, 99, 145]], [14, [78, 128, 168]], [17, [104, 160, 150]], [19, [205, 176, 102]],
+  [21, [214, 140, 82]], [24, [192, 92, 66]], [30, [160, 62, 58]]];
 function tempColor(t) {
-  const x = Math.max(0, Math.min(1, (t - 12) / 12));
-  return `hsl(${Math.round(220 - 220 * x)}, 70%, ${Math.round(52 - 8 * x)}%)`;
+  const i = COLOR_STOPS.findIndex(([at]) => t <= at);
+  if (i <= 0) return `rgb(${COLOR_STOPS[i === 0 ? 0 : COLOR_STOPS.length - 1][1]})`;
+  const [[a, ca], [b, cb]] = [COLOR_STOPS[i - 1], COLOR_STOPS[i]];
+  const x = (t - a) / (b - a);
+  return `rgb(${ca.map((c, k) => Math.round(c + (cb[k] - c) * x))})`;
 }
 
 const STYLE = `
   ha-card { padding: 12px; }
-  .head { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 4px 8px; }
+  .head .name { min-width: 0; flex: 1 1 12em; }
+  .head .pick { width: 100%; }
   .pick { font: inherit; font-size: 1em; padding: 4px 6px; border-radius: 6px; max-width: 100%;
     border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   .name { flex: 1; font-size: 1.1em; color: var(--primary-text-color); }
@@ -66,7 +74,9 @@ const STYLE = `
   .day .label { font-weight: 600; color: var(--primary-text-color); }
   .bar { position: relative; height: 26px; border-radius: 6px; overflow: hidden; background: var(--divider-color); }
   .bar .p { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center;
-    font-size: .78em; color: #fff; overflow: hidden; white-space: nowrap; border-right: 1px solid rgba(0,0,0,.25); }
+    font-size: .78em; color: #fff; overflow: hidden; white-space: nowrap; text-shadow: 0 0 2px rgba(0,0,0,.5);
+    box-shadow: inset -2px 0 0 var(--card-background-color, #1c1c1c); } /* a gap at each switch point */
+  .bar .p:last-child { box-shadow: none; }
   .ticks { display: grid; grid-template-columns: 2.6em 1fr; gap: 8px; padding: 0 4px; font-size: .72em;
     color: var(--secondary-text-color); }
   .ticks div:last-child { display: flex; justify-content: space-between; }
@@ -127,6 +137,9 @@ class Eq3ScheduleCard extends HTMLElement {
     this._hass = hass;
     if (first) this._loadPresets();
     if (first || this._stateFor !== this._entity) { this._load(); this._renderAll(); }
+    // The picker's names come with the states, which can arrive after the card (Home Assistant
+    // starting): redraw when they change, and only then, so an open list is not closed.
+    else if (this._pickerFor() !== this._lastPicker) this._renderAll();
   }
 
   // The week may have changed elsewhere (the set_schedule action, the Fetch Schedule button, another
@@ -336,10 +349,10 @@ class Eq3ScheduleCard extends HTMLElement {
     const status = this._busy || (this._changed ? "Not saved"
       : this._readAt ? `Read ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
-      <div class="head"><div class="name">${this._config.entity || !this._hass ? esc(name) : pickerHtml(this._hass, this._entity, !!this._busy)}</div><div class="status">${esc(status)}</div>
-        <button data-act="reload" ${this._busy || !this._entity ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
+      <div class="head"><div class="name">${(this._lastPicker = this._pickerFor()) || esc(name)}</div><div class="status">${esc(status)}</div>
+        <button data-act="reload" ${this._busy || !this._entity ? "disabled" : ""} title="Read the week from the thermostat, over Bluetooth">Read</button></div>
       ${this._week ? this._weekHtml() + this._editorHtml()
-        : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week, or start from a preset.</div>`}
+        : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read" to load its week, or start from a preset.</div>`}
       ${this._hass ? this._presetsHtml() : ""}
       ${this._error ? `<div class="msg error">${esc(this._error)}</div>` : ""}
       ${this._msg ? `<div class="msg">${esc(this._msg)}</div>` : ""}
@@ -387,6 +400,10 @@ class Eq3ScheduleCard extends HTMLElement {
         <button class="primary" data-act="save" ${!this._changed || busy ? "disabled" : ""}>Save to the thermostat</button>
       </div>
     </div>`;
+  }
+
+  _pickerFor() {
+    return this._config && !this._config.entity && this._hass ? pickerHtml(this._hass, this._entity, !!this._busy) : null;
   }
 
   _presetsHtml() {

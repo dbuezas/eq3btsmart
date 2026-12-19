@@ -13,6 +13,9 @@ UNPAIR_ALL = "unpair_all"
 SHOW_TEXT = "show_text"
 CLEAR_TEXT = "clear_text"
 
+# Only the 2.0x radio knows the length of cmd 0x0F (its relay table); eQ-3's radio drops it unanswered.
+NO_TEXT_ANSWER = "out of reach, or its radio is not on the 2.0x firmware"
+
 TARGET = {vol.Required(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
 
 
@@ -59,13 +62,15 @@ def async_register_services(hass: HomeAssistant) -> None:
                 await thermostat.async_show_text(call.data["message"], seconds, call.data["scroll_speed"])
             except ValueError as err:
                 raise ServiceValidationError(f"{thermostat.name}: {err}") from err
+            except TimeoutError as err:
+                raise HomeAssistantError(f"{thermostat.name} did not answer: {NO_TEXT_ANSWER}") from err
 
     async def clear_text(call: ServiceCall) -> None:
         for thermostat in _thermostats(hass, call):
             try:
                 await thermostat.async_clear_text()
-            except ValueError as err:
-                raise HomeAssistantError(f"{thermostat.name}: {err}") from err
+            except (ValueError, TimeoutError) as err:
+                raise HomeAssistantError(f"{thermostat.name} did not answer: {NO_TEXT_ANSWER}") from err
 
     hass.services.async_register(
         DOMAIN,
