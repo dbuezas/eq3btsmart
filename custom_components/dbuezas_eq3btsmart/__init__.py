@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .bthome import async_follow_bthome, async_give_key_to_bthome, encryption_key
+from .screen import async_register_screen_api, async_setup_screen
 from .services import async_register_services
 from .const import (
     CONF_ADAPTER,
@@ -39,6 +44,28 @@ REMOVED_OPTIONS = (
     "conf_stay_connected",
 )
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+CARD_URL = f"/{DOMAIN}/eq3-screen-card.js"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Once per Home Assistant: the screen's websocket API, and the screen card for dashboards."""
+    async_register_screen_api(hass)
+    # The card is served and loaded with every dashboard, so it needs no install of its own. The
+    # version in its URL makes browsers fetch it again after an update.
+    if "http" in hass.config.components:
+        from homeassistant.components.http import StaticPathConfig
+
+        path = Path(__file__).parent / "frontend" / "eq3-screen-card.js"
+        await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(path), False)])
+        if "frontend" in hass.config.components:
+            from homeassistant.components.frontend import add_extra_js_url
+
+            version = (await async_get_integration(hass, DOMAIN)).version
+            add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+    return True
+
+
 # based on https://github.com/home-assistant/example-custom-config/tree/master/custom_components/detailed_hello_world_push
 
 
@@ -63,6 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # It's done by calling the `async_setup_entry` function in each platform module.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_follow_bthome(hass, entry, thermostat)
+    async_setup_screen(hass, entry, thermostat)
     async_give_key_to_bthome(hass, entry)
     async_register_services(hass)
 
