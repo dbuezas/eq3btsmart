@@ -175,10 +175,9 @@ const STYLE = `
 `;
 
 // The thermostat's layout: the wheel is the BOOST button (turn left, press, turn right), and MODE
-// and COMFORT are below. Only MODE and COMFORT have a long press: a long BOOST is the pairing
-// gesture, which turns the broadcast off and the PIN on.
+// and COMFORT are below. A wheel detent has no long form.
 const ROWS = [
-  [{ what: WHEEL_LEFT, label: "↶", turn: true }, { what: BOOST, label: "BOOST" }, { what: WHEEL_RIGHT, label: "↷", turn: true }],
+  [{ what: WHEEL_LEFT, label: "↶", turn: true }, { what: BOOST, label: "BOOST", long: true }, { what: WHEEL_RIGHT, label: "↷", turn: true }],
   [{ what: MODE, label: "MODE", long: true }, { what: COMFORT, label: "COMFORT", long: true }],
 ];
 
@@ -283,7 +282,7 @@ class Eq3ScreenCard extends HTMLElement {
       <div class="rows">${ROWS.map((row) => `<div class="row">${row.map((k) =>
         `<button data-what="${k.what}" class="${k.turn ? "turn" : ""}"><div class="fill"></div><span>${k.label}</span></button>`
       ).join("")}</div>`).join("")}</div>
-      <div class="hint">Tap to press. Hold MODE or COMFORT for a long press, or both together for the child lock.</div>
+      <div class="hint">Tap to press. Hold a button for a long press, or MODE and COMFORT together for the child lock.</div>
       <div class="error"></div>
     </ha-card>`;
     this._segments = new Map([...this._root.querySelectorAll("[data-seg]")].map((el) => [el.dataset.seg, el]));

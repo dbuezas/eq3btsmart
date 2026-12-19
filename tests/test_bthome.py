@@ -1128,7 +1128,7 @@ async def test_the_buttons(hass, valve, hass_ws_client):
         )
         assert (await client.receive_json())["success"]
     presses = [c.hex() for c in valve.commands if c[0] == 0x19]
-    assert presses == ["190204", "198604", "190100", "190400"]  # a long BOOST is sent as a tap
+    assert presses == ["190204", "198604", "190104", "190400"]  # a wheel detent is always a tap
     await client.send_json_auto_id(
         {"type": f"{DOMAIN}/screen/press", "entity_id": CLIMATE, "what": 0x81, "hold": 0}
     )

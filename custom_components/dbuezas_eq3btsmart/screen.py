@@ -183,8 +183,7 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     {
         vol.Required("type"): f"{DOMAIN}/screen/press",
         vol.Required("entity_id"): cv.entity_id,
-        # A button, a wheel detent, or the child-lock grip. Never a long BOOST: that is the pairing
-        # gesture, which turns the broadcast off and the PIN gate on (PROTOCOL.md 5.8).
+        # A button, a wheel detent, or the child-lock grip (PROTOCOL.md 5.8).
         vol.Required("what"): vol.In([1, 2, 3, 4, 5, 0x86]),
         vol.Optional("hold", default=0): vol.All(int, vol.Range(0, 4)),
     }
@@ -193,7 +192,7 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
 async def ws_press(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     if not (mirror := _mirror(hass, connection, msg)):
         return
-    hold = 0 if msg["what"] in (1, 4, 5) else msg["hold"]  # BOOST and the wheel are taps only
+    hold = 0 if msg["what"] in (4, 5) else msg["hold"]  # a wheel detent has no long form
     mirror.touch()
     try:
         await mirror.thermostat.async_press(msg["what"], hold)

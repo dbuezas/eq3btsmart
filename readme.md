@@ -143,8 +143,8 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   While a card is open and visible, the integration keeps the link to the thermostat open and the
   thermostat sends each change of its screen. When the last card closes, it stops. A screen left
   open with no press for 10 minutes pauses, to save the battery: tap it to watch again. Tap a
-  button to press it; hold MODE or COMFORT for a long press, or both for the child lock. BOOST has
-  no long press here: on the thermostat that is the pairing gesture. Needs the 2.0x firmware.
+  button to press it; hold it for a long press, or hold MODE and COMFORT together for the child
+  lock. Needs the 2.0x firmware.
 - From the BTHome broadcast, the 2.0x firmware also gives: the battery voltage; "Link in use"
   (some client holds the thermostat's only link, so another cannot connect; from 2.01 on); and
   the buttons and the wheel as event entities (Boost, Mode and Comfort button, Wheel), with
