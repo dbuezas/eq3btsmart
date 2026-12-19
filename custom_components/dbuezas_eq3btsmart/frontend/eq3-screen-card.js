@@ -262,7 +262,8 @@ class Eq3ScreenCard extends HTMLElement {
   }
 
   _onState(state) {
-    if (state.closed) { // the integration was reloaded: subscribe again
+    if (state.closed) { // the integration was reloaded: end this subscription, then subscribe again
+      if (this._sub) this._sub.unsubscribe();
       this._sub = null;
       this._retry = setTimeout(() => { this._retry = null; this._reconcile(); }, 2000);
       return;
