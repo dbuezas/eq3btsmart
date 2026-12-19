@@ -144,6 +144,12 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   Opening the card does not connect to the thermostat: it shows the week Home Assistant last read
   or saved. "Read from the thermostat" loads it again over Bluetooth.
 
+  Presets are whole weeks saved by name in Home Assistant, shared by all thermostats: read one
+  thermostat's week, "Save as preset", pick another thermostat, tap the preset, and Save.
+
+  Both cards can leave out `entity`: then they have a thermostat picker of their own. With
+  `entity`, the card stays on that thermostat.
+
   Each day is a bar from 0 to 24 h, coloured by temperature. Tap a day to edit its periods, add or
   remove switch points (up to 7 periods a day), or copy it to other days. Nothing is sent until
   "Save to the thermostat"; then the week is written in as few commands as it allows and read back.

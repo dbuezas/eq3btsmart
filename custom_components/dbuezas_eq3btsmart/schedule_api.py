@@ -22,6 +22,7 @@ WEEK = vol.Schema({vol.Required(name): [PERIOD] for name in DAYS})
 
 
 STORE = f"{DOMAIN}_schedules"
+PRESETS = f"{DOMAIN}_presets"  # named weeks, shared by every thermostat: {name: week}
 
 
 @callback
@@ -29,12 +30,18 @@ def async_register_schedule_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get)
     websocket_api.async_register_command(hass, ws_refresh)
     websocket_api.async_register_command(hass, ws_set)
+    websocket_api.async_register_command(hass, ws_presets)
+    websocket_api.async_register_command(hass, ws_preset_save)
+    websocket_api.async_register_command(hass, ws_preset_delete)
 
 
 async def async_load_known_weeks(hass: HomeAssistant) -> None:
-    """Once, before any entry: the weeks kept on disk, so a restart keeps what the card shows."""
+    """Once, before any entry: the weeks kept on disk, so a restart keeps what the card shows,
+    and the presets."""
     store = Store(hass, 1, STORE)
     hass.data[STORE] = (store, await store.async_load() or {})
+    presets = Store(hass, 1, PRESETS)
+    hass.data[PRESETS] = (presets, await presets.async_load() or {})
 
 
 @callback
@@ -52,6 +59,16 @@ def async_keep_known_week(hass: HomeAssistant, entry, thermostat) -> None:
         store.async_delay_save(lambda: known, 2)
 
     entry.async_on_unload(thermostat.register_week_callback(save))
+
+
+def _invalid(week: dict) -> str | None:
+    """Why the thermostat could not store this week as it is, or None."""
+    for name, periods in week.items():
+        try:
+            validate_day(periods)
+        except ValueError as err:
+            return f"{name}: {err}"
+    return None
 
 
 def _seen(thermostat) -> dict:
@@ -105,14 +122,8 @@ async def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnec
 async def ws_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     if not (thermostat := _thermostat(hass, connection, msg)):
         return
-    try:
-        for name, periods in msg["week"].items():
-            try:
-                validate_day(periods)
-            except ValueError as err:
-                raise ValueError(f"{name}: {err}") from err
-    except ValueError as err:
-        connection.send_error(msg["id"], "invalid_format", str(err))
+    if error := _invalid(msg["week"]):
+        connection.send_error(msg["id"], "invalid_format", error)
         return
     try:
         await thermostat.async_write_week(msg["week"])
@@ -120,3 +131,47 @@ async def ws_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         connection.send_error(msg["id"], "not_answered", f"The thermostat did not answer: {ex}")
         return
     connection.send_result(msg["id"], _seen(thermostat))
+
+
+# ---- presets: a week kept by name, to put on any thermostat. They never touch Bluetooth. -------------
+
+
+def _presets(hass: HomeAssistant) -> list[dict]:
+    _, presets = hass.data[PRESETS]
+    return [{"name": name, "week": week} for name, week in sorted(presets.items(), key=lambda p: p[0].lower())]
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/schedule/presets"})
+@callback
+def ws_presets(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    connection.send_result(msg["id"], {"presets": _presets(hass)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/schedule/preset_save",
+        vol.Required("name"): vol.All(str, vol.Strip, vol.Length(min=1, max=60)),
+        vol.Required("week"): WEEK,
+    }
+)
+@callback
+def ws_preset_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Save a week under a name; a preset with that name is replaced."""
+    if error := _invalid(msg["week"]):
+        connection.send_error(msg["id"], "invalid_format", error)
+        return
+    store, presets = hass.data[PRESETS]
+    presets[msg["name"]] = msg["week"]
+    store.async_delay_save(lambda: presets, 1)
+    connection.send_result(msg["id"], {"presets": _presets(hass)})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/preset_delete", vol.Required("name"): str}
+)
+@callback
+def ws_preset_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    store, presets = hass.data[PRESETS]
+    presets.pop(msg["name"], None)
+    store.async_delay_save(lambda: presets, 1)
+    connection.send_result(msg["id"], {"presets": _presets(hass)})
