@@ -72,6 +72,7 @@ class Thermostat:
         name: str,
         adapter: str,
         hass: HomeAssistant,
+        encryption_key=lambda: None,
     ):
         """Initialize the thermostat."""
 
@@ -97,6 +98,7 @@ class Thermostat:
             adapter=adapter,
             hass=hass,
             callback=self.handle_notification,
+            encryption_key=encryption_key,
         )
 
     async def async_wait_until_seen(self, timeout: float) -> None:

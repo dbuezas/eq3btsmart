@@ -1,3 +1,4 @@
+import re
 from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
@@ -14,6 +15,7 @@ from .const import (
     CONF_ADAPTER,
     CONF_EXTERNAL_TEMP_SENSOR,
     CONF_DEBUG_MODE,
+    CONF_ENCRYPTION_KEY,
     Adapter,
     DEFAULT_ADAPTER,
     DOMAIN,
@@ -124,10 +126,22 @@ class OptionsFlowHandler(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Manage the options."""
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            # Spaces and capitals are allowed, as the web app shows the key or as it is pasted.
+            key = re.sub(r"\s", "", user_input.get(CONF_ENCRYPTION_KEY, "")).lower()
+            if re.fullmatch(r"[0-9a-f]{32}", key):
+                user_input[CONF_ENCRYPTION_KEY] = key
+            elif key:
+                errors[CONF_ENCRYPTION_KEY] = "invalid_encryption_key"
+            else:
+                user_input.pop(CONF_ENCRYPTION_KEY, None)
+            if not errors:
+                return self.async_create_entry(title="", data=user_input)
 
+        options = {**self.config_entry.options, **(user_input or {})}
         return self.async_show_form(
+            errors=errors,
             step_id="init",
             data_schema=vol.Schema(
                 {
@@ -141,6 +155,10 @@ class OptionsFlowHandler(OptionsFlow):
                     ): selector(
                         {"entity": {"domain": "sensor", "device_class": "temperature"}}
                     ),
+                    vol.Optional(
+                        CONF_ENCRYPTION_KEY,
+                        description={"suggested_value": options.get(CONF_ENCRYPTION_KEY, "")},
+                    ): str,
                     vol.Required(
                         CONF_ADAPTER,
                         description={

@@ -31,10 +31,14 @@
         "description": "Set the bluetooth adapter to 'local' avoid using BTProxy, or pick manually if you have multiple available and want to distribute connection across them.",
         "data": {
           "conf_external_temp_sensor": "External temperature sensor, shown instead of the thermostat's own",
+          "conf_encryption_key": "Encryption key (2.0x firmware): 32 hex digits, as set in the web app. Commands then go encrypted, with no pairing PIN, and BTHome gets the key too",
           "conf_adapter": "Bluetooth adapter",
           "conf_debug_mode": "Debug mode. Adds extra entities for debugging."
         }
       }
+    },
+    "error": {
+      "invalid_encryption_key": "The encryption key is 32 hex digits (0-9, a-f)"
     }
   },
   "issues": {

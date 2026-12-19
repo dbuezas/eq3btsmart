@@ -60,8 +60,13 @@ class BleakConnection:
         adapter: str,
         hass: HomeAssistant,
         callback,
+        encryption_key=lambda: None,
     ):
-        """Initialize the connection."""
+        """Initialize the connection.
+
+        encryption_key() gives the thermostat's key (16 bytes) or None, read again for each request.
+        """
+        self._encryption_key = encryption_key
         self._mac = mac
         self._name = name
         self._adapter = adapter
@@ -239,16 +244,6 @@ class BleakConnection:
                 handle.handle,
                 handle.uuid,
             )
-
-    def _encryption_key(self) -> bytes | None:
-        """The BTHome integration's key for this thermostat: the one key, read where it is kept.
-
-        With the 2.0x firmware one key encrypts the broadcast and opens the encrypted channel, so
-        whoever set it on the thermostat has also given it to BTHome to read the broadcast.
-        """
-        entry = self._hass.config_entries.async_entry_for_domain_unique_id("bthome", self._mac.upper())
-        key = entry.data.get("bindkey") if entry else None
-        return bytes.fromhex(key) if key else None
 
     async def on_sealed_notification(self, handle: BleakGATTCharacteristic, data: bytearray):
         """Replies on the encrypted channel. The radio's own messages there arrive in the clear."""

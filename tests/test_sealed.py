@@ -49,7 +49,6 @@ def test_fragments_are_joined():
 from unittest.mock import patch  # noqa: E402
 
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
 
 from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt import sealed  # noqa: E402
 from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import (  # noqa: E402
@@ -115,11 +114,9 @@ class Radio:
             self.up += 1
 
 
-async def connect(hass, radio, bindkey):
-    if bindkey:
-        MockConfigEntry(domain="bthome", unique_id=MAC, data={"bindkey": bindkey}).add_to_hass(hass)
+async def connect(hass, radio, key):
     replies = []
-    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=replies.append)
+    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=replies.append, encryption_key=lambda: key)
 
     async def get_connection():
         conn._conn = radio
@@ -128,9 +125,9 @@ async def connect(hass, radio, bindkey):
     return conn, replies, patch.object(conn, "async_get_connection", get_connection)
 
 
-async def test_with_a_bthome_key_commands_go_encrypted(hass):
+async def test_with_a_key_commands_go_encrypted(hass):
     radio = Radio(KEY)
-    conn, replies, connected = await connect(hass, radio, KEY.hex())
+    conn, replies, connected = await connect(hass, radio, KEY)
     with connected:
         await conn.async_make_request(bytes([0x41, 0x2A]))  # one write
         await conn.async_make_request(bytes([0x10, 0x02]) + bytes(range(12)))  # staged
@@ -140,7 +137,7 @@ async def test_with_a_bthome_key_commands_go_encrypted(hass):
     assert replies == [bytearray(radio.reply)] * 2
 
 
-async def test_without_a_bthome_key_commands_go_plain(hass):
+async def test_without_a_key_commands_go_plain(hass):
     radio = Radio(KEY)
     conn, replies, connected = await connect(hass, radio, None)
     radio.start_notify = lambda uuid, handler: _plain_notify(radio, handler)
@@ -161,7 +158,7 @@ async def _plain_notify(radio, handler):
 @pytest.mark.parametrize("held", [None, bytes(range(16))], ids=["no key on the thermostat", "another key"])
 async def test_a_refused_key_says_so_and_keeps_the_gatt_cache(hass, held):
     radio = Radio(held)
-    conn, replies, connected = await connect(hass, radio, KEY.hex())
+    conn, replies, connected = await connect(hass, radio, KEY)
     with (
         connected,
         patch.object(conn, "_async_clear_gatt_cache") as clear_cache,

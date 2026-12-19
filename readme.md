@@ -124,12 +124,12 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   Home Assistant's own eq3btsmart.
 - A command is tried once: Home Assistant's Bluetooth stack already retries the connection.
 - Encrypted connection, with no pairing PIN: when the thermostat has an encryption key (set with
-  the web app of the 2.0x firmware), the same key is entered in the BTHome integration to read the
-  encrypted broadcast. This integration takes the key from there and sends every command over the
-  firmware's encrypted channel. Nobody in range can read or change what it sends, and the
-  thermostat can still demand a pairing PIN from everyone else. With no key, commands go as
-  before. If the key in BTHome is not the one on the thermostat, the commands fail and the log
-  says so.
+  the web app of the 2.0x firmware), enter the same key in this integration's options. Every
+  command then goes over the firmware's encrypted channel: nobody in range can read or change what
+  it sends, and the thermostat can still demand a pairing PIN from everyone else. When BTHome asks
+  for the key of this thermostat (when it finds it, or when its key stops working), this
+  integration answers for you. A key entered only in BTHome is used too. With no key, commands go
+  as before. If the key is not the one on the thermostat, the commands fail and the log says so.
 - The link closes 5 s after the last request, so a burst of changes shares one connection.
 - Removed options: scan interval, what to show as current and target temperature, keep the
   connection open. Removed entity: Retries. They are dropped from existing entries.
