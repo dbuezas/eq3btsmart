@@ -22,13 +22,19 @@ SENSORS = {
     "temperature_2": "target",
     "moisture": "valve",
     "count": "mode",
+    "voltage": "voltage",
 }
 BINARY_SENSORS = {
     "generic": "boost",
     "battery": "low_battery",
     "lock": "unlocked",
     "window": "window_open",
+    "connectivity": "taken",
 }
+# BTHome numbers repeated objects in the order they come: the broadcast sends the centre button
+# first, then the left and the right one (PROTOCOL.md 3, set C).
+CONTROLS = {"button_1": "boost", "button_2": "mode", "button_3": "comfort", "dimmer": "wheel"}
+BTHOME_EVENT = "bthome_ble_event"
 
 
 @callback
@@ -94,8 +100,14 @@ def async_follow_bthome(
         if entity and entity.platform == "bthome" and entity.unique_id in unique_ids:
             follow()
 
+    @callback
+    def on_bthome_event(event) -> None:
+        if event.data.get("address", "").upper() == mac and (control := CONTROLS.get(event.data.get("event_class"))):
+            thermostat.handle_button(control, event.data["event_type"], event.data.get("event_properties"))
+
     follow()
     entry.async_on_unload(lambda: stop())
+    entry.async_on_unload(hass.bus.async_listen(BTHOME_EVENT, on_bthome_event))
     entry.async_on_unload(
         hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, on_registry_update)
     )

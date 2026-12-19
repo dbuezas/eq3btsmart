@@ -19,6 +19,7 @@ from .const import (
 
 PLATFORMS = [
     Platform.CLIMATE,
+    Platform.EVENT,
     Platform.BUTTON,
     Platform.LOCK,
     Platform.SENSOR,

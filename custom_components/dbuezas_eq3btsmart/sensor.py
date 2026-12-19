@@ -1,7 +1,8 @@
 import logging
 
 from homeassistant.components import bluetooth
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import UnitOfElectricPotential
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -10,7 +11,7 @@ from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_DEBUG_MODE, DOMAIN
-from .entity import EQ3Entity
+from .entity import EQ3Entity, async_add_on_custom_firmware
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ async def async_setup_entry(
         FirmwareVersionSensor(eq3),
     ]
     async_add_entities(new_devices)
+    async_add_on_custom_firmware(config_entry, eq3, async_add_entities, lambda: [BatteryVoltageSensor(eq3)])
     if debug_mode:
         new_devices = [
             SignalStrengthSensor(eq3),
@@ -56,6 +58,26 @@ class Base(EQ3Entity, SensorEntity):
         return DeviceInfo(
             identifiers={(DOMAIN, self._thermostat.mac)},
         )
+
+
+class BatteryVoltageSensor(Base):
+    """From the BTHome broadcast of the 2.0x firmware."""
+
+    def __init__(self, _thermostat: Thermostat):
+        super().__init__(_thermostat)
+        self._attr_name = "Battery voltage"
+        self._attr_device_class = SensorDeviceClass.VOLTAGE
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_native_unit_of_measurement = UnitOfElectricPotential.VOLT
+        self._attr_suggested_display_precision = 2
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._thermostat.battery_voltage is not None
+
+    @property
+    def native_value(self):
+        return self._thermostat.battery_voltage
 
 
 class ValveSensor(Base):

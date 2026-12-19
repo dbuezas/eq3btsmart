@@ -3,7 +3,7 @@ import json
 import logging
 
 from homeassistant.helpers.device_registry import format_mac
-from .entity import EQ3Entity
+from .entity import EQ3Entity, async_add_on_custom_firmware
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.binary_sensor import BinarySensorEntity
@@ -28,6 +28,11 @@ async def async_setup_entry(
         DSTSensor(eq3),
     ]
     async_add_entities(new_devices)
+    # Sent from the 2.01 firmware on: added once the broadcast carries it.
+    async_add_on_custom_firmware(
+        config_entry, eq3, async_add_entities, lambda: [LinkInUseSensor(eq3)],
+        when=lambda: eq3.link_taken is not None,
+    )
     if debug_mode:
         new_devices = [
             BusySensor(eq3),
@@ -51,6 +56,21 @@ class Base(EQ3Entity, BinarySensorEntity):
         return DeviceInfo(
             identifiers={(DOMAIN, self._thermostat.mac)},
         )
+
+
+class LinkInUseSensor(Base):
+    """Some client holds the thermostat's only link (this integration, or a phone): another one
+    cannot connect meanwhile. From the BTHome broadcast."""
+
+    def __init__(self, _thermostat: Thermostat):
+        super().__init__(_thermostat)
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_name = "Link in use"
+        self._attr_icon = "mdi:bluetooth-connect"
+
+    @property
+    def is_on(self):
+        return self._thermostat.link_taken
 
 
 class BusySensor(Base):

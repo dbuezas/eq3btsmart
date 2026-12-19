@@ -96,6 +96,10 @@ class Thermostat:
         self._device_data = None
         self._schedule = {}
         self._broadcast = {}  # values that changed over BTHome after the last status
+        # Only in the broadcast, never in a status:
+        self.battery_voltage: float | None = None
+        self.link_taken: bool | None = None  # some client holds the link (2.01 and later)
+        self._button_callbacks: list = []
         self.room_temperature: float | None = None
         # None without BTHome sensors, as on stock firmware.
         self.advertising: bool | None = None
@@ -142,6 +146,10 @@ class Thermostat:
         self.advertising = True
         if name == "room":
             self.room_temperature = value
+        elif name == "voltage":
+            self.battery_voltage = value
+        elif name == "taken":
+            self.link_taken = value
         elif name == "mode":
             self._broadcast["manual"] = value == 1
             self._broadcast["away"] = value == 2
@@ -152,6 +160,16 @@ class Thermostat:
         else:
             self._broadcast[name] = value
         self._notify()
+
+    def register_button_callback(self, on_button):
+        """on_button(control, event_type, properties) for a press or a turn of the wheel."""
+        self._button_callbacks.append(on_button)
+        return lambda: self._button_callbacks.remove(on_button)
+
+    def handle_button(self, control: str, event_type: str, properties: dict | None):
+        """A button or the wheel, as the broadcast reports it (PROTOCOL.md 3, set C)."""
+        for on_button in self._button_callbacks:
+            on_button(control, event_type, properties or {})
 
     @property
     def available(self) -> bool:

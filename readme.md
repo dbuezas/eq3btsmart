@@ -132,6 +132,11 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   as before. If the key in the options is not the one on the thermostat, the commands fail and
   the log says so. A key that only BTHome has and the thermostat refuses is skipped, with a
   warning: commands then go without encryption, as before.
+- From the BTHome broadcast, the 2.0x firmware also gives: the battery voltage; "Link in use"
+  (some client holds the thermostat's only link, so another cannot connect; from 2.01 on); and
+  the buttons and the wheel as event entities (Boost, Mode and Comfort button, Wheel), with
+  BTHome's event types (`press`, `long_press`, `hold_press`, `rotate_left`, `rotate_right` and its
+  `steps`), for automations.
 - The settings of the 2.0x firmware are on the device page, in its Configuration card: boost
   duration and valve opening, display contrast, which idle screens show and how long each, what the
   top bar shows, descaling, window auto-detect, broadcast interval, asking for a pairing PIN, and
