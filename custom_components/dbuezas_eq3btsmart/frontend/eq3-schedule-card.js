@@ -126,7 +126,7 @@ class Eq3ScheduleCard extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first) this._loadPresets();
-    if (first || this._loaded !== this._entity) { this._renderAll(); this._load(); }
+    if (first || this._stateFor !== this._entity) { this._load(); this._renderAll(); }
   }
 
   // The week may have changed elsewhere (the set_schedule action, the Fetch Schedule button, another
@@ -145,11 +145,11 @@ class Eq3ScheduleCard extends HTMLElement {
 
   // ---- presets: named weeks, kept in Home Assistant and shared by every thermostat. No Bluetooth. ----
 
-  _presetCall(command, data = {}) {
+  _presetCall(command, data = {}, done = null) {
     if (!this._hass) return;
     this._hass.callWS({ type: `${DOMAIN}/schedule/${command}`, ...data })
-      .then((r) => { this._presets = r.presets; this._renderAll(); })
-      .catch((err) => { this._error = err.message || String(err); this._renderAll(); });
+      .then((r) => { this._presets = r.presets; if (done) this._msg = done; this._renderAll(); })
+      .catch((err) => { this._msg = null; this._error = err.message || String(err); this._renderAll(); });
   }
 
   _loadPresets() { this._presetCall("presets"); }
@@ -159,12 +159,12 @@ class Eq3ScheduleCard extends HTMLElement {
     const name = input.value.trim();
     if (!name || !this._week) return;
     if ((this._presets || []).some((p) => p.name === name) && !confirm(`Replace the preset "${name}"?`)) return;
-    this._presetCall("preset_save", { name, week: this._week });
-    this._msg = `Saved as the preset "${name}".`;
+    this._error = null;
+    this._presetCall("preset_save", { name, week: this._week }, `Saved as the preset "${name}".`);
   }
 
   _usePreset(week, what) {
-    if (this._busy) return;
+    if (this._busy || !this._entity) return;
     if (this._changed && !confirm("Drop the changes that are not saved?")) return;
     this._day = this._day || DAYS[(new Date().getDay() + 6) % 7];
     this._week = clone(week);
@@ -186,7 +186,7 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _load(merge = false) {
-    if (!this._hass || !this._config || !this._entity) return;
+    if (!this._hass || !this._config) return;
     // What is on screen belongs to one thermostat. Shown another one, however it came to be (a pick,
     // the YAML, the picked one removed), the card starts over: nothing of the last one is kept.
     if (this._stateFor !== this._entity) {
@@ -194,7 +194,7 @@ class Eq3ScheduleCard extends HTMLElement {
       this._saved = null; this._week = null; this._readAt = null; this._msg = null; this._error = null;
       merge = false;
     }
-    if (this._busy) return; // the run in progress loads this one when it ends
+    if (!this._entity || this._busy) return; // a busy run loads this one when it ends // the run in progress loads this one when it ends
     if (this._loaded === this._entity && !merge) return;
     this._loaded = this._entity;
     this._run("Loading…", () => this._ws("get"), (r) => this._show(r, merge));
@@ -220,6 +220,7 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _save() {
+    if (!this._entity) return;
     // If the save fails part-way, some days may be stored already: the week is read again, so
     // "saved" stays what the thermostat holds, and the edits stay on screen to try again.
     const entity = this._entity;
@@ -393,11 +394,11 @@ class Eq3ScheduleCard extends HTMLElement {
       <div class="presets">
         <div class="title">Presets: whole weeks, shared by all thermostats</div>
         ${(this._presets || []).map((p, i) => `<div class="preset">
-          <button data-preset="${i}" ${busy ? "disabled" : ""} title="Put this week on screen">${esc(p.name)}</button>
+          <button data-preset="${i}" ${busy || !this._entity ? "disabled" : ""} title="Put this week on screen">${esc(p.name)}</button>
           <button class="icon" data-preset-del="${i}" title="Delete this preset">✕</button></div>`).join("")}
         <div class="row"><input data-preset-name placeholder="Name this week" maxlength="60">
           <button data-act="preset-save" ${this._week && !busy ? "" : "disabled"}>Save as preset</button></div>
-        <button class="plain" data-act="factory" ${busy ? "disabled" : ""}>Start from the factory programme</button>
+        <button class="plain" data-act="factory" ${busy || !this._entity ? "disabled" : ""}>Start from the factory programme</button>
       </div>`;
   }
 
