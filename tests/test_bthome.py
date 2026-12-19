@@ -455,6 +455,11 @@ async def test_current_temperature_from_an_external_sensor(hass, valve):
 
 
 async def test_firmware_version_on_the_device(hass, valve, caplog):
+    # Also with the Firmware Version sensor disabled, as an owner may do.
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, "00:1a:22:0e:bf:7e_Firmware Version".replace("00:1a:22:0e:bf:7e", MAC.lower()),
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
     entry = await setup_trv(hass, bthome=False)
     device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert [d.sw_version for d in device] == ["202"]
