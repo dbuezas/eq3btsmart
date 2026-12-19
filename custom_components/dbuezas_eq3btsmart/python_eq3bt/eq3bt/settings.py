@@ -93,10 +93,11 @@ class Name:
 
     name: str
     max_bytes: int
+    result: int  # 0 stored, 1 those bytes may not be aired, 2 the store refused
 
     @classmethod
     def parse(cls, data: bytes) -> Name:
-        return cls(name=data[4:].decode("utf-8", "replace"), max_bytes=data[3])
+        return cls(name=data[4:].decode("utf-8", "replace"), max_bytes=data[3], result=data[2])
 
 
 def is_tagged(data: bytes, tag: int) -> bool:
@@ -149,6 +150,7 @@ def set_pin(pin: str) -> bytes:
     return bytes([PIN, *(int(pin[i]) << 4 | int(pin[i + 1]) for i in range(0, 6, 2))])
 
 
+REFUSED = 0xFF  # 01 <tag> FF: the thermostat refused the command
 UNPAIR_ALL = bytes([UNPAIR, 0xA5])  # A5 is a guard byte; a bare 1F is refused
 READ_KEY = bytes([KEY, 0x02])
 READ_NAME = bytes([NAME, 0x02])

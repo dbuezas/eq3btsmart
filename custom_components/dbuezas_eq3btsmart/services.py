@@ -2,7 +2,7 @@
 import voluptuous as vol
 from homeassistant.const import ATTR_DEVICE_ID
 from homeassistant.core import HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 
 from .const import DOMAIN
@@ -37,11 +37,17 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def set_pairing_pin(call: ServiceCall) -> None:
         for thermostat in _thermostats(hass, call):
-            await thermostat.async_set_pin(call.data["pin"])
+            try:
+                await thermostat.async_set_pin(call.data["pin"])
+            except ValueError as err:
+                raise HomeAssistantError(f"{thermostat.name}: {err}") from err
 
     async def unpair_all(call: ServiceCall) -> None:
         for thermostat in _thermostats(hass, call):
-            await thermostat.async_unpair_all()
+            try:
+                await thermostat.async_unpair_all()
+            except ValueError as err:
+                raise HomeAssistantError(f"{thermostat.name}: {err}") from err
 
     hass.services.async_register(
         DOMAIN,

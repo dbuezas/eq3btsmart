@@ -96,6 +96,8 @@ class Thermostat:
         self.access: Access | None = None
         self.adv_interval: int | None = None
         self.adv_name: Name | None = None
+        self._acks: dict[int, int] = {}  # tag -> first payload byte of its last 01 <tag> answer
+        self._radio_silent = False  # the radio did not answer 51/5B: it is still eQ-3's
 
         from .bleakconnection import BleakConnection
 
@@ -205,6 +207,8 @@ class Thermostat:
             self.access = Access.parse(data)
         elif data[0] == cfg.NAME and len(data) >= 4:
             self.adv_name = Name.parse(data)
+        elif cfg.is_tagged(data, cfg.PIN) or cfg.is_tagged(data, cfg.UNPAIR):
+            self._acks[data[1]] = data[2]
 
         # 01 <version> 00 00 <serial>. A 2.0x answer also starts with 01 and is padded with zeros to
         # the same 15 bytes (PROTOCOL.md, "What comes back"); the serial is text, never zero.
@@ -526,17 +530,24 @@ class Thermostat:
             return
         await self._conn.async_make_request(bytes([cfg.READ_SETTINGS]))
         await self._conn.async_make_request(cfg.set_adv_interval(0))  # 0 only reads it
-        # Answered by the radio: a thermostat whose radio is still eQ-3's does not answer them.
+        # Answered by the radio: one still on eQ-3's firmware drops them, so after the first
+        # silence they are not asked again (each would wait out the request timeout).
         for command in (cfg.READ_KEY, cfg.READ_NAME):
+            if self._radio_silent:
+                break
             try:
                 await self._conn.async_make_request(command)
             except Exception as ex:  # noqa: BLE001
+                self._radio_silent = True
                 _LOGGER.debug("[%s] the radio did not answer %s: %s", self.name, command.hex(), ex)
 
     async def async_change_settings(self, **changes):
         """Change some of the 2.0x settings; the commands that carry two values send both."""
+        # Read first: a command carries two values, and the other one may have been changed on the
+        # thermostat or in the web app since the last read.
+        await self._conn.async_make_request(bytes([cfg.READ_SETTINGS]))
         if self.settings is None:
-            raise Exception("the settings of this thermostat have not been read yet")
+            raise Exception("the settings of this thermostat could not be read")
         now, new = self.settings, replace(self.settings, **changes)
         commands = []
         if (now.boost_minutes, now.boost_percent) != (new.boost_minutes, new.boost_percent):
@@ -559,8 +570,11 @@ class Thermostat:
 
     @property
     def encrypted(self) -> bool:
-        """Commands go over the encrypted channel: a key is set, here or in BTHome."""
-        return self._conn._encryption_key() is not None
+        """Commands surely go over the encrypted channel: the key is in this integration's options
+        (so a refused key fails the command rather than falling back to plain) and the thermostat
+        says it holds one."""
+        key = self._conn._encryption_key()
+        return bool(key and key.required and self.access and self.access.key_in_force)
 
     async def async_set_bluetooth(self, item: int, on: bool):
         await self._conn.async_make_request(cfg.set_bluetooth(item, on))
@@ -569,12 +583,22 @@ class Thermostat:
     async def async_set_adv_name(self, name: str):
         for command in cfg.set_name(name):  # every write answers the name in force
             await self._conn.async_make_request(command)
+        if self.adv_name and self.adv_name.result:
+            reason = {1: "those bytes may not be aired"}.get(self.adv_name.result, "the thermostat could not store it")
+            raise ValueError(f"The name was refused: {reason}")
+
+    async def _async_checked(self, command: bytes):
+        """Send a command that answers 01 <id> FF when refused, and raise if it was."""
+        self._acks.pop(command[0], None)
+        await self._conn.async_make_request(command)
+        if self._acks.get(command[0]) == cfg.REFUSED:
+            raise ValueError(f"The thermostat refused the command {command[:1].hex()}")
 
     async def async_set_pin(self, pin: str):
-        await self._conn.async_make_request(cfg.set_pin(pin))
+        await self._async_checked(cfg.set_pin(pin))
 
     async def async_unpair_all(self):
-        await self._conn.async_make_request(cfg.UNPAIR_ALL)
+        await self._async_checked(cfg.UNPAIR_ALL)
 
     async def async_play_sound(self, sound: int):
         await self._conn.async_make_request(cfg.play_sound(sound))
