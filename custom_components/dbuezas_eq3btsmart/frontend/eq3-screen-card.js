@@ -15,6 +15,21 @@
  */
 const DOMAIN = "dbuezas_eq3btsmart";
 
+// ---- which thermostat: fixed by `entity` in the card's YAML, or picked on the card -------------------
+const PICKED = `${DOMAIN}.thermostat`; // the last one picked on a card, in this browser
+const thermostats = (hass) => Object.values(hass.entities || {})
+  .filter((e) => e.platform === DOMAIN && e.entity_id.startsWith("climate."))
+  .map((e) => ({ id: e.entity_id, name: (hass.states[e.entity_id] || {}).attributes?.friendly_name || e.entity_id }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+function chosenThermostat(config, hass, picked) {
+  if (config.entity) return config.entity;
+  const all = hass ? thermostats(hass) : [];
+  const want = picked || localStorage.getItem(PICKED);
+  return (all.find((t) => t.id === want) || all[0] || {}).id || null;
+}
+const pickerHtml = (hass, current) => `<select class="pick" aria-label="Thermostat">${thermostats(hass).map((t) =>
+  `<option value="${t.id}" ${t.id === current ? "selected" : ""}>${t.name.replace(/[&<>"]/g, "")}</option>`).join("")}</select>`;
+
 // lcd_tables.ts: [slot][segment a..g] -> bit. Slot 0 is the rightmost digit.
 const SEGMAP = [[1, 29, 57, 85, 58, 2, 30], [3, 31, 59, 87, 60, 4, 32], [5, 33, 61, 89, 62, 6, 34], [7, 35, 63, 91, 65, 9, 37]];
 const SYM_A = [66, 67, 11, 0, 102, 39, 56, 88, 86, 90, 94, 95, 28, 84]; // the 14 fixed icons
@@ -171,7 +186,9 @@ const STYLE = `
   button.holding .fill { width: 100%; transition: width ${LONG_MS}ms linear; }
   button span { position: relative; }
   .bar { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; }
-  .bar .name { flex: 1; margin: 0; }
+  .bar .name { flex: 1; margin: 0; min-width: 0; }
+  .pick { font: inherit; font-size: 1em; padding: 4px 6px; border-radius: 6px; max-width: 100%;
+    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   .status { font-size: .85em; color: var(--secondary-text-color); }
   .status::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
     margin-right: .4em; background: var(--disabled-color, #888); }
@@ -206,18 +223,21 @@ class Eq3ScreenCard extends HTMLElement {
 
   static getConfigForm() {
     return { schema: [
-      { name: "entity", required: true, selector: { entity: { domain: "climate", integration: DOMAIN } } },
+      { name: "entity", selector: { entity: { domain: "climate", integration: DOMAIN } } },
       { name: "name", selector: { text: {} } },
     ] };
   }
 
-  static getStubConfig(hass) {
-    const entity = Object.values(hass.entities || {}).find((e) => e.platform === DOMAIN && e.entity_id.startsWith("climate."));
-    return { entity: entity ? entity.entity_id : "" };
+  static getStubConfig() {
+    return {}; // no thermostat set: it is picked on the card
+  }
+
+  /** The thermostat shown: the YAML's `entity`, else the one picked on the card. */
+  get _entity() {
+    return this._config ? chosenThermostat(this._config, this._hass, this._picked) : null;
   }
 
   setConfig(config) {
-    if (!config.entity) throw new Error("Choose the thermostat's climate entity");
     this._config = config;
     this._render();
     this._reconcile();
@@ -255,7 +275,7 @@ class Eq3ScreenCard extends HTMLElement {
 
   _wanted() {
     if (!this._watch || !this.isConnected || !this._hass || !this._config || document.visibilityState !== "visible") return null;
-    return `${this._config.entity}`;
+    return `${this._entity}`;
   }
 
   _reconcile() {
@@ -267,6 +287,18 @@ class Eq3ScreenCard extends HTMLElement {
     }
     if (want && !this._sub && !this._retry) this._subscribe(want, conn);
     if (!want && this._retry) { clearTimeout(this._retry); this._retry = null; }
+  }
+
+  // Another thermostat: watching it needs its own Connect, as opening the card does.
+  _pick(entity) {
+    this._picked = entity;
+    localStorage.setItem(PICKED, entity);
+    this._watch = false;
+    this._state = null;
+    this._setError(null);
+    this._reconcile();
+    this._updateName();
+    this._draw();
   }
 
   _toggleWatch() {
@@ -324,15 +356,22 @@ class Eq3ScreenCard extends HTMLElement {
     this._overlay.addEventListener("click", () => (this._watch ? this._call("wake") : this._toggleWatch()));
     for (const button of this._root.querySelectorAll("button[data-what]")) this._bindButton(button);
     this._root.querySelector("button.link").addEventListener("click", () => this._toggleWatch());
+    this._root.querySelector(".name").addEventListener("change", (e) => this._pick(e.target.value));
     this._updateName();
     this._draw();
   }
 
   _updateName() {
     if (!this._root || !this._config) return;
-    const state = this._hass && this._hass.states[this._config.entity];
-    this._root.querySelector(".name").textContent =
-      this._config.name || (state && state.attributes.friendly_name) || this._config.entity;
+    const el = this._root.querySelector(".name");
+    if (!this._config.entity && this._hass) {
+      const html = pickerHtml(this._hass, this._entity);
+      if (html !== this._pickerHtml) { el.innerHTML = html; this._pickerHtml = html; } // keep an open list open
+      return;
+    }
+    this._pickerHtml = null;
+    const state = this._hass && this._hass.states[this._entity];
+    el.textContent = this._config.name || (state && state.attributes.friendly_name) || this._entity;
   }
 
   _draw() {
@@ -403,7 +442,7 @@ class Eq3ScreenCard extends HTMLElement {
 
   _call(command, data = {}) {
     if (!this._hass || !this._config) return;
-    this._hass.callWS({ type: `${DOMAIN}/screen/${command}`, entity_id: this._config.entity, ...data })
+    this._hass.callWS({ type: `${DOMAIN}/screen/${command}`, entity_id: this._entity, ...data })
       .then(() => this._setError(null))
       .catch((err) => this._setError(err.message || String(err)));
   }

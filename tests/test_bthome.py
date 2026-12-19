@@ -1326,3 +1326,28 @@ async def test_days_written_before_a_failure_are_kept(hass, valve, hass_ws_clien
     seen = (await schedule(hass, hass_ws_client, "get"))["result"]["week"]
     assert seen["sat"] == seen["sun"] == weekend  # written and acknowledged
     assert seen["wed"] == DAY  # never stored
+
+
+async def presets(hass, hass_ws_client, command, **data):
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/schedule/{command}", **data})
+    return await client.receive_json()
+
+
+async def test_presets_are_shared_and_never_use_bluetooth(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    sent = len(valve.commands)
+    assert (await presets(hass, hass_ws_client, "presets"))["result"] == {"presets": []}
+    week = {d: DAY for d in DAYS_}
+    result = await presets(hass, hass_ws_client, "preset_save", name=" Winter ", week=week)
+    assert result["result"]["presets"] == [{"name": "Winter", "week": week}]
+    flat = {d: [{"temp": 19.0, "until": "24:00"}] for d in DAYS_}
+    await presets(hass, hass_ws_client, "preset_save", name="Winter", week=flat)  # same name: replaced
+    await presets(hass, hass_ws_client, "preset_save", name="away", week=week)
+    names = [p["name"] for p in (await presets(hass, hass_ws_client, "presets"))["result"]["presets"]]
+    assert names == ["away", "Winter"]
+    bad = await presets(hass, hass_ws_client, "preset_save", name="bad", week=week | {"mon": [{"temp": 19, "until": "07:00"}]})
+    assert not bad["success"] and "mon:" in bad["error"]["message"]
+    result = await presets(hass, hass_ws_client, "preset_delete", name="away")
+    assert result["result"]["presets"] == [{"name": "Winter", "week": flat}]
+    assert len(valve.commands) == sent

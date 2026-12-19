@@ -13,6 +13,21 @@
  * or saved. Only "Read from the thermostat" and "Save" use Bluetooth.
  */
 const DOMAIN = "dbuezas_eq3btsmart";
+
+// ---- which thermostat: fixed by `entity` in the card's YAML, or picked on the card -------------------
+const PICKED = `${DOMAIN}.thermostat`; // the last one picked on a card, in this browser
+const thermostats = (hass) => Object.values(hass.entities || {})
+  .filter((e) => e.platform === DOMAIN && e.entity_id.startsWith("climate."))
+  .map((e) => ({ id: e.entity_id, name: (hass.states[e.entity_id] || {}).attributes?.friendly_name || e.entity_id }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+function chosenThermostat(config, hass, picked) {
+  if (config.entity) return config.entity;
+  const all = hass ? thermostats(hass) : [];
+  const want = picked || localStorage.getItem(PICKED);
+  return (all.find((t) => t.id === want) || all[0] || {}).id || null;
+}
+const pickerHtml = (hass, current) => `<select class="pick" aria-label="Thermostat">${thermostats(hass).map((t) =>
+  `<option value="${t.id}" ${t.id === current ? "selected" : ""}>${t.name.replace(/[&<>"]/g, "")}</option>`).join("")}</select>`;
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 const MAX_PERIODS = 7; // the thermostat stores seven (temperature, until) pairs a day
@@ -23,6 +38,11 @@ const TEMP_MIN = 4.5, TEMP_MAX = 30; // 4.5 is "off" and 30 "on", as on the ther
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
 const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 const clone = (x) => JSON.parse(JSON.stringify(x));
+// eQ-3's factory programme, every day: 17 °C, 21 °C from 06:00 to 09:00 and from 17:00 to 23:00.
+const FACTORY_DAY = [
+  { temp: 17, until: "06:00" }, { temp: 21, until: "09:00" }, { temp: 17, until: "17:00" },
+  { temp: 21, until: "23:00" }, { temp: 17, until: "24:00" },
+];
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 // 5 °C blue to 29.5 °C red, through the middle at about 18 °C.
@@ -34,6 +54,8 @@ function tempColor(t) {
 const STYLE = `
   ha-card { padding: 12px; }
   .head { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; }
+  .pick { font: inherit; font-size: 1em; padding: 4px 6px; border-radius: 6px; max-width: 100%;
+    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   .name { flex: 1; font-size: 1.1em; color: var(--primary-text-color); }
   .status { font-size: .85em; color: var(--secondary-text-color); }
   .week { display: grid; gap: 6px; }
@@ -62,6 +84,11 @@ const STYLE = `
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
   .copy label { display: inline-flex; align-items: center; gap: 3px; margin-right: 8px; font-size: .9em; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  .presets { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--divider-color); }
+  .presets .title { font-size: .9em; color: var(--secondary-text-color); margin-bottom: 6px; }
+  .preset { display: flex; gap: 6px; margin: 4px 0; }
+  .preset button:first-child { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.plain { border: none; background: none; padding: 4px 0; color: var(--secondary-text-color); font-size: .85em; }
   .msg { margin: 8px 4px 0; font-size: .85em; color: var(--secondary-text-color); }
   .msg.error { color: var(--error-color); }
 `;
@@ -69,20 +96,24 @@ const STYLE = `
 class Eq3ScheduleCard extends HTMLElement {
   static getConfigForm() {
     return { schema: [
-      { name: "entity", required: true, selector: { entity: { domain: "climate", integration: DOMAIN } } },
+      { name: "entity", selector: { entity: { domain: "climate", integration: DOMAIN } } },
       { name: "name", selector: { text: {} } },
     ] };
   }
 
-  static getStubConfig(hass) {
-    const entity = Object.values(hass.entities || {}).find((e) => e.platform === DOMAIN && e.entity_id.startsWith("climate."));
-    return { entity: entity ? entity.entity_id : "" };
+  static getStubConfig() {
+    return {}; // no thermostat set: it is picked on the card
+  }
+
+  /** The thermostat shown: the YAML's `entity`, else the one picked on the card. */
+  get _entity() {
+    return this._config ? chosenThermostat(this._config, this._hass, this._picked) : null;
   }
 
   setConfig(config) {
-    if (!config.entity) throw new Error("Choose the thermostat's climate entity");
-    const changed = !this._config || this._config.entity !== config.entity;
+    const before = this._entity;
     this._config = config;
+    const changed = before !== this._entity;
     if (changed) { this._saved = null; this._week = null; this._loaded = null; this._msg = null; this._error = null; }
     this._renderAll();
     this._load();
@@ -91,16 +122,49 @@ class Eq3ScheduleCard extends HTMLElement {
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
-    if (first) { this._renderAll(); this._load(); }
+    if (first) this._loadPresets();
+    if (first || this._loaded !== this._entity) { this._renderAll(); this._load(); }
   }
 
   // The week may have changed elsewhere (the set_schedule action, the Fetch Schedule button, another
   // browser) while the card was out of sight: when it shows again, it asks Home Assistant again.
   // That costs no Bluetooth.
   connectedCallback() {
-    this._onVisibility = this._onVisibility || (() => document.visibilityState === "visible" && this._load(true));
+    this._onVisibility = this._onVisibility || (() => document.visibilityState === "visible" && this._sync());
     document.addEventListener("visibilitychange", this._onVisibility);
+    this._sync();
+  }
+
+  _sync() {
     this._load(true);
+    this._loadPresets();
+  }
+
+  // ---- presets: named weeks, kept in Home Assistant and shared by every thermostat. No Bluetooth. ----
+
+  _presetCall(command, data = {}) {
+    if (!this._hass) return;
+    this._hass.callWS({ type: `${DOMAIN}/schedule/${command}`, ...data })
+      .then((r) => { this._presets = r.presets; this._renderAll(); })
+      .catch((err) => { this._error = err.message || String(err); this._renderAll(); });
+  }
+
+  _loadPresets() { this._presetCall("presets"); }
+
+  _savePreset() {
+    const input = this._root.querySelector("[data-preset-name]");
+    const name = input.value.trim();
+    if (!name) return;
+    if ((this._presets || []).some((p) => p.name === name) && !confirm(`Replace the preset "${name}"?`)) return;
+    this._presetCall("preset_save", { name, week: this._week });
+    this._msg = `Saved as the preset "${name}".`;
+  }
+
+  _usePreset(week, what) {
+    if (this._busy) return;
+    this._week = clone(week);
+    this._msg = `${what} is on screen. Save to send it to this thermostat.`;
+    this._renderAll();
   }
 
   disconnectedCallback() {
@@ -113,13 +177,13 @@ class Eq3ScheduleCard extends HTMLElement {
   // ---- the thermostat ------------------------------------------------------------------------------
 
   _ws(command, data = {}) {
-    return this._hass.callWS({ type: `${DOMAIN}/schedule/${command}`, entity_id: this._config.entity, ...data });
+    return this._hass.callWS({ type: `${DOMAIN}/schedule/${command}`, entity_id: this._entity, ...data });
   }
 
   _load(merge = false) {
-    if (!this._hass || !this._config || this._busy) return;
-    if (this._loaded === this._config.entity && !merge) return;
-    this._loaded = this._config.entity;
+    if (!this._hass || !this._config || !this._entity || this._busy) return;
+    if (this._loaded === this._entity && !merge) return;
+    this._loaded = this._entity;
     this._run("Loading…", () => this._ws("get"), (r) => this._show(r, merge));
   }
 
@@ -143,11 +207,11 @@ class Eq3ScheduleCard extends HTMLElement {
   _save() {
     // If the save fails part-way, some days may be stored already: the week is read again, so
     // "saved" stays what the thermostat holds, and the edits stay on screen to try again.
-    const entity = this._config.entity;
+    const entity = this._entity;
     const save = () => this._ws("set", { week: this._week }).catch(async (err) => {
       try {
         const r = await this._ws("refresh");
-        if (this._config.entity === entity) { this._saved = r.week; this._readAt = r.read_at; }
+        if (this._entity === entity) { this._saved = r.week; this._readAt = r.read_at; }
       } catch (_) { /* the error below says enough */ }
       throw err;
     });
@@ -160,18 +224,18 @@ class Eq3ScheduleCard extends HTMLElement {
   _run(busyText, call, done) {
     // An answer belongs to the thermostat it was asked of: if the card was pointed at another one
     // meanwhile, the answer is dropped and the new one is read.
-    const entity = this._config.entity;
+    const entity = this._entity;
     this._busy = busyText;
     this._msg = null;
     this._error = null;
     this._renderAll();
     call()
-      .then((r) => { if (this._config.entity === entity) done(r); })
-      .catch((err) => { if (this._config.entity === entity) this._error = err.message || String(err); })
+      .then((r) => { if (this._entity === entity) done(r); })
+      .catch((err) => { if (this._entity === entity) this._error = err.message || String(err); })
       .finally(() => {
         this._busy = null;
         this._renderAll();
-        if (this._loaded !== this._config.entity) this._load();
+        if (this._loaded !== this._entity) this._load();
       });
   }
 
@@ -250,12 +314,12 @@ class Eq3ScheduleCard extends HTMLElement {
       this._root.addEventListener("focusout", (e) => this._onTimeDone(e));
       this._root.addEventListener("keydown", (e) => { if (e.key === "Enter") this._onTimeDone(e); });
     }
-    const state = this._hass && this._hass.states[this._config.entity];
-    const name = this._config.name || (state && state.attributes.friendly_name) || this._config.entity;
+    const state = this._hass && this._hass.states[this._entity];
+    const name = this._config.name || (state && state.attributes.friendly_name) || this._entity || "No eQ-3 thermostat";
     const status = this._busy || (this._changed ? "Not saved"
       : this._readAt ? `Read ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
-      <div class="head"><div class="name">${esc(name)}</div><div class="status">${esc(status)}</div>
+      <div class="head"><div class="name">${this._config.entity || !this._hass ? esc(name) : pickerHtml(this._hass, this._entity)}</div><div class="status">${esc(status)}</div>
         <button data-act="reload" ${this._busy ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
       ${this._week ? this._weekHtml() + this._editorHtml()
         : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week.</div>`}
@@ -299,6 +363,15 @@ class Eq3ScheduleCard extends HTMLElement {
       ${periods}
       <div class="row"><button data-act="add" ${day.length >= MAX_PERIODS || busy ? "disabled" : ""}>Add a switch point</button></div>
       <div class="row copy">Copy to: ${copy} <button data-act="copy" ${busy ? "disabled" : ""}>Copy</button></div>
+      <div class="presets">
+        <div class="title">Presets: whole weeks, shared by all thermostats</div>
+        ${(this._presets || []).map((p, i) => `<div class="preset">
+          <button data-preset="${i}" ${busy ? "disabled" : ""} title="Put this week on screen">${esc(p.name)}</button>
+          <button class="icon" data-preset-del="${i}" title="Delete this preset">✕</button></div>`).join("")}
+        <div class="row"><input data-preset-name placeholder="Name this week" maxlength="60">
+          <button data-act="preset-save">Save as preset</button></div>
+        <button class="plain" data-act="factory" ${busy ? "disabled" : ""}>Start from the factory programme</button>
+      </div>
       <div class="actions">
         <button data-act="revert" ${!this._changed || busy ? "disabled" : ""}>Undo changes</button>
         <button class="primary" data-act="save" ${!this._changed || busy ? "disabled" : ""}>Save to the thermostat</button>
@@ -307,12 +380,24 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _onClick(e) {
-    const t = e.target.closest("[data-act],[data-day],[data-remove]");
+    const t = e.target.closest("[data-act],[data-day],[data-remove],[data-preset],[data-preset-del]");
     if (!t) return;
     if (t.dataset.day) { if (!this._busy) { this._day = t.dataset.day; this._renderAll(); } return; }
     if (t.dataset.remove !== undefined) { this._remove(Number(t.dataset.remove)); return; }
+    if (t.dataset.preset !== undefined) {
+      const p = this._presets[Number(t.dataset.preset)];
+      this._usePreset(p.week, `The preset "${p.name}"`);
+      return;
+    }
+    if (t.dataset.presetDel !== undefined) {
+      const p = this._presets[Number(t.dataset.presetDel)];
+      if (confirm(`Delete the preset "${p.name}"?`)) this._presetCall("preset_delete", { name: p.name });
+      return;
+    }
     const act = t.dataset.act;
-    if (act === "reload") {
+    if (act === "preset-save") this._savePreset();
+    else if (act === "factory") this._usePreset(Object.fromEntries(DAYS.map((d) => [d, FACTORY_DAY])), "The factory programme");
+    else if (act === "reload") {
       if (this._changed && !confirm("Drop the changes that are not saved?")) return;
       this._refresh();
     } else if (act === "add") this._add();
@@ -330,8 +415,19 @@ class Eq3ScheduleCard extends HTMLElement {
       this._setUntil(Number(t.dataset.until), t.value);
   }
 
+  _pick(entity) {
+    if (entity === this._entity) return;
+    if (this._changed && !confirm("Drop the changes that are not saved?")) { this._renderAll(); return; }
+    this._picked = entity;
+    localStorage.setItem(PICKED, entity);
+    this._saved = null; this._week = null; this._loaded = null; this._msg = null; this._error = null; this._readAt = null;
+    this._renderAll();
+    this._load();
+  }
+
   _onChange(e) {
     const t = e.target;
+    if (t.classList.contains("pick")) { this._pick(t.value); return; }
     if (t.dataset.temp !== undefined) this._setTemp(Number(t.dataset.temp), t.value);
   }
 }
