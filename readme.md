@@ -132,6 +132,19 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   as before. If the key in the options is not the one on the thermostat, the commands fail and
   the log says so. A key that only BTHome has and the thermostat refuses is skipped, with a
   warning: commands then go without encryption, as before.
+- **The schedule card**: the weekly schedule, to see and edit, on any dashboard. It comes with the
+  integration too ("eQ-3 thermostat schedule" in the card picker), and works on eQ-3's firmware as
+  well:
+
+  ```yaml
+  type: custom:eq3-schedule-card
+  entity: climate.living_thermostat
+  ```
+
+  Each day is a bar from 0 to 24 h, coloured by temperature. Tap a day to edit its periods, add or
+  remove switch points (up to 7 periods a day), or copy it to other days. Nothing is sent until
+  "Save to the thermostat"; then the week is written in as few commands as it allows and read back.
+  The thermostat follows a new schedule from its next switch point.
 - **The screen card**: the thermostat's screen, live, with its buttons, on any dashboard. It comes
   with the integration; add it from the card picker ("eQ-3 thermostat screen"), or in YAML:
 
