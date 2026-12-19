@@ -71,6 +71,7 @@ class Radio:
         self.commands = []  # what reached the thermostat, opened
         self.plain_writes = []
         self.before_nonce = []
+        self.lastseq = 0  # the radio accepts only a rising seq within one connection
         self.is_connected = True
         self.notify = None
         self.staged = bytearray(16)
@@ -111,6 +112,9 @@ class Radio:
             command = AESCCM(self.key, tag_length=4).decrypt(nonce, ct + mic, None)
         except Exception:
             raise Exception("Invalid handle")
+        if seq <= self.lastseq:
+            raise Exception("Invalid handle")
+        self.lastseq = seq
         self.commands.append(command)
         # The reply, split in two notifications to exercise the reassembly.
         for i, (part, magic) in enumerate(((self.reply[:3], 0x59), (self.reply[3:], 0x55))):
@@ -223,3 +227,34 @@ async def test_a_clear_message_before_the_nonce_is_not_the_nonce(hass, session):
     conn.shutdown()
     assert radio.commands == [bytes([0x41, 0x2A])]
     assert replies == [bytearray(radio.reply)]
+
+
+async def test_a_key_change_on_an_open_link_keeps_the_session(hass):
+    radio = Radio(KEY)
+    key = [KEY]
+    replies = []
+    conn = BleakConnection(
+        MAC, "TRV", "AUTO", hass=hass, callback=replies.append,
+        encryption_key=lambda: EncryptionKey(key[0], True),
+    )
+    nonce_requests = []
+    write = radio.write_gatt_char
+
+    async def counting_write(uuid, data, response):
+        if bytes(data) == sealed.NONCE_REQUEST:
+            nonce_requests.append(1)
+        await write(uuid, data, response)
+
+    radio.write_gatt_char = counting_write
+
+    async def get_connection():
+        conn._conn = radio
+        return radio
+
+    with patch.object(conn, "async_get_connection", get_connection):
+        await conn.async_make_request(bytes([0x41, 0x2A]))
+        key[0] = radio.key = bytes(range(16))  # changed on the thermostat and in the options
+        await conn.async_make_request(bytes([0x41, 0x2B]))
+    conn.shutdown()
+    assert nonce_requests == [1]
+    assert radio.commands == [bytes([0x41, 0x2A]), bytes([0x41, 0x2B])]

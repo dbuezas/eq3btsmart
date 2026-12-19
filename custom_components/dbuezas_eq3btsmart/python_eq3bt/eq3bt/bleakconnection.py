@@ -258,9 +258,9 @@ class BleakConnection:
     async def on_sealed_notification(self, handle: BleakGATTCharacteristic, data: bytearray):
         """Replies on the encrypted channel. The radio's own messages there arrive in the clear."""
         raw = bytes(data)
-        # The answer to 56, this connection's nonce: 8 random bytes in the clear, any first byte.
-        # The radio's own messages also arrive in the clear here, so the length tells them apart;
-        # no sealed reply can come yet, as no sealed command has gone out on this session.
+        # The answer to 56, this connection's nonce: 8 random bytes (ulp_rand) in the clear, so any
+        # first byte, 0x55 included. Nothing else comes on this channel before the first sealed
+        # command: the radio sends replies on the channel of the last command.
         if (
             self._nonce_waiter is not None
             and not self._nonce_waiter.done()
@@ -323,8 +323,11 @@ class BleakConnection:
             raise
 
     async def _async_send_sealed(self, conn, key: bytes, value: bytes) -> None:
-        if self._sealed_conn is not conn or self._sealed_key != key:
-            self._sealed_key = key
+        # The nonce and the radio's replay counter belong to the connection, not to the key: the
+        # radio draws a nonce once per connection and accepts only a rising seq, so a key change on
+        # an open link keeps both.
+        self._sealed_key = key
+        if self._sealed_conn is not conn:
             await self._async_open_sealed(conn)
         self._seq = (self._seq + 1) & 0xFFFF
         for frame in sealed.seal(key, self._session, self._seq, bytes(value)):
