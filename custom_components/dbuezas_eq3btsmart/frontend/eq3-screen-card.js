@@ -16,7 +16,9 @@
 const DOMAIN = "dbuezas_eq3btsmart";
 
 // ---- which thermostat: fixed by `entity` in the card's YAML, or picked on the card -------------------
-const PICKED = `${DOMAIN}.thermostat`; // the last one picked on a card, in this browser
+// The last one picked on a card, in this browser: a new card starts on it. Read once per card, so a
+// pick on one card never moves another.
+const PICKED = `${DOMAIN}.thermostat`;
 const thermostats = (hass) => Object.values(hass.entities || {})
   .filter((e) => e.platform === DOMAIN && e.entity_id.startsWith("climate."))
   .map((e) => ({ id: e.entity_id, name: (hass.states[e.entity_id] || {}).attributes?.friendly_name || e.entity_id }))
@@ -24,8 +26,7 @@ const thermostats = (hass) => Object.values(hass.entities || {})
 function chosenThermostat(config, hass, picked) {
   if (config.entity) return config.entity;
   const all = hass ? thermostats(hass) : [];
-  const want = picked || localStorage.getItem(PICKED);
-  return (all.find((t) => t.id === want) || all[0] || {}).id || null;
+  return (all.find((t) => t.id === picked) || all[0] || {}).id || null;
 }
 const pickerHtml = (hass, current) => `<select class="pick" aria-label="Thermostat">${thermostats(hass).map((t) =>
   `<option value="${t.id}" ${t.id === current ? "selected" : ""}>${t.name.replace(/[&<>"]/g, "")}</option>`).join("")}</select>`;
@@ -210,6 +211,7 @@ const ROWS = [
 class Eq3ScreenCard extends HTMLElement {
   constructor() {
     super();
+    this._picked = localStorage.getItem(PICKED);
     this._held = new Map(); // what -> time it went down
     // Watching connects to the thermostat over Bluetooth, so it starts only when asked: opening the
     // page has no effect on the thermostat. It ends when the card leaves the page.
@@ -279,6 +281,8 @@ class Eq3ScreenCard extends HTMLElement {
   }
 
   _reconcile() {
+    // The thermostat shown changed by itself (the picked one was removed): its own Connect.
+    if (this._watch && this._entity !== this._watching) { this._watch = false; this._state = null; this._draw(); }
     const want = this._wanted();
     const conn = this._hass && this._hass.connection;
     if (this._sub && (this._sub.key !== want || this._sub.conn !== conn)) {
@@ -303,6 +307,7 @@ class Eq3ScreenCard extends HTMLElement {
 
   _toggleWatch() {
     this._watch = !this._watch;
+    this._watching = this._entity; // a watch is for this thermostat only
     if (!this._watch) this._state = null;
     this._setError(null);
     this._reconcile();

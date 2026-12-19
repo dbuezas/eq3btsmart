@@ -15,7 +15,9 @@
 const DOMAIN = "dbuezas_eq3btsmart";
 
 // ---- which thermostat: fixed by `entity` in the card's YAML, or picked on the card -------------------
-const PICKED = `${DOMAIN}.thermostat`; // the last one picked on a card, in this browser
+// The last one picked on a card, in this browser: a new card starts on it. Read once per card, so a
+// pick on one card never moves another.
+const PICKED = `${DOMAIN}.thermostat`;
 const thermostats = (hass) => Object.values(hass.entities || {})
   .filter((e) => e.platform === DOMAIN && e.entity_id.startsWith("climate."))
   .map((e) => ({ id: e.entity_id, name: (hass.states[e.entity_id] || {}).attributes?.friendly_name || e.entity_id }))
@@ -23,8 +25,7 @@ const thermostats = (hass) => Object.values(hass.entities || {})
 function chosenThermostat(config, hass, picked) {
   if (config.entity) return config.entity;
   const all = hass ? thermostats(hass) : [];
-  const want = picked || localStorage.getItem(PICKED);
-  return (all.find((t) => t.id === want) || all[0] || {}).id || null;
+  return (all.find((t) => t.id === picked) || all[0] || {}).id || null;
 }
 const pickerHtml = (hass, current) => `<select class="pick" aria-label="Thermostat">${thermostats(hass).map((t) =>
   `<option value="${t.id}" ${t.id === current ? "selected" : ""}>${t.name.replace(/[&<>"]/g, "")}</option>`).join("")}</select>`;
@@ -94,6 +95,11 @@ const STYLE = `
 `;
 
 class Eq3ScheduleCard extends HTMLElement {
+  constructor() {
+    super();
+    this._picked = localStorage.getItem(PICKED);
+  }
+
   static getConfigForm() {
     return { schema: [
       { name: "entity", selector: { entity: { domain: "climate", integration: DOMAIN } } },
@@ -162,6 +168,7 @@ class Eq3ScheduleCard extends HTMLElement {
 
   _usePreset(week, what) {
     if (this._busy) return;
+    this._day = this._day || DAYS[(new Date().getDay() + 6) % 7];
     this._week = clone(week);
     this._msg = `${what} is on screen. Save to send it to this thermostat.`;
     this._renderAll();
@@ -194,8 +201,10 @@ class Eq3ScheduleCard extends HTMLElement {
   /** merge: keep the days edited here and not saved; every other day follows the thermostat's. */
   _show({ week, read_at }, merge = false) {
     const edited = (d) => JSON.stringify(this._week[d]) !== JSON.stringify(this._saved[d]);
-    if (merge && week && this._week && this._saved) {
-      for (const d of DAYS) if (!edited(d)) this._week[d] = clone(week[d]);
+    if (merge && this._week) {
+      // Unsaved work stays. With nothing saved to compare (a preset put on a thermostat never
+      // read), all of it is unsaved work.
+      if (week && this._saved) for (const d of DAYS) if (!edited(d)) this._week[d] = clone(week[d]);
     } else {
       this._week = week && clone(week);
     }
