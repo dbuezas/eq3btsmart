@@ -1,6 +1,7 @@
 """What every entity of a thermostat has in common."""
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.entity import DeviceInfo, Entity, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -55,6 +56,13 @@ class EQ3ConfigEntity(EQ3Entity):
     @property
     def available(self) -> bool:
         return super().available and self._value() is not None
+
+    async def _send(self, change) -> None:
+        """Run a change on the thermostat; a refusal shows as the error of the call."""
+        try:
+            await change
+        except ValueError as err:
+            raise HomeAssistantError(f"{self._thermostat.name}: {err}") from err
 
 
 @callback

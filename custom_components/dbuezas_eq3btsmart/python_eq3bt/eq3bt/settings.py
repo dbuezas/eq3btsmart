@@ -100,6 +100,22 @@ class Name:
         return cls(name=data[4:].decode("utf-8", "replace"), max_bytes=data[3], result=data[2])
 
 
+def is_settings_reply(data: bytes) -> bool:
+    return is_tagged(data, READ_SETTINGS) and len(data) >= 15
+
+
+def is_adv_interval_reply(data: bytes) -> bool:
+    return is_tagged(data, ADV_INTERVAL) and 1 <= data[2] <= 3
+
+
+def is_access_reply(data: bytes) -> bool:
+    return len(data) >= 13 and data[0] == KEY and data[1] in (1, 2)
+
+
+def is_name_reply(data: bytes, sub: int | None = None) -> bool:
+    return len(data) >= 4 and data[0] == NAME and (sub is None or data[1] == sub)
+
+
 def is_tagged(data: bytes, tag: int) -> bool:
     """`01 <tag> ...`, the answer to a 2.0x command.
 

@@ -55,7 +55,7 @@ class Descaling(Base):
         return settings.descale if settings and settings.descale < len(DESCALING) else None
 
     async def async_select_option(self, option: str) -> None:
-        await self._thermostat.async_change_settings(descale=DESCALING.index(option))
+        await self._send(self._thermostat.async_change_settings(descale=DESCALING.index(option)))
 
 
 class TopBar(Base):
@@ -72,9 +72,9 @@ class TopBar(Base):
 
     async def async_select_option(self, option: str) -> None:
         valve = option == "Valve"  # applied to the mask as read now, so the screens are kept
-        await self._thermostat.async_change_settings(
+        await self._send(self._thermostat.async_change_settings(
             screen_mask=lambda mask: mask | cfg.SCREEN_BAR_VALVE if valve else mask & ~cfg.SCREEN_BAR_VALVE
-        )
+        ))
 
 
 class BroadcastInterval(Base):
@@ -90,4 +90,4 @@ class BroadcastInterval(Base):
         return None if interval is None else interval - 1
 
     async def async_select_option(self, option: str) -> None:
-        await self._thermostat.async_set_adv_interval(BROADCAST_INTERVAL.index(option) + 1)
+        await self._send(self._thermostat.async_set_adv_interval(BROADCAST_INTERVAL.index(option) + 1))

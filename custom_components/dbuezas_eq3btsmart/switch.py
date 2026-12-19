@@ -166,9 +166,9 @@ class IdleScreen(SettingSwitch):
 
     async def _set(self, on: bool) -> None:
         bit = self._bit  # applied to the mask as read now, so the other bits are the thermostat's
-        await self._thermostat.async_change_settings(
+        await self._send(self._thermostat.async_change_settings(
             screen_mask=lambda mask: mask | bit if on else mask & ~bit
-        )
+        ))
 
 
 class SettingFlag(SettingSwitch):
@@ -181,7 +181,7 @@ class SettingFlag(SettingSwitch):
         return settings and getattr(settings, self._field)
 
     async def _set(self, on: bool) -> None:
-        await self._thermostat.async_change_settings(**{self._field: on})
+        await self._send(self._thermostat.async_change_settings(**{self._field: on}))
 
 
 class PinGate(SettingSwitch):
@@ -212,7 +212,7 @@ class PinGate(SettingSwitch):
                     "The thermostat holds no encryption key, so the pairing PIN would lock this "
                     "integration out. Set the key on the thermostat with the web app first."
                 )
-        await self._thermostat.async_set_bluetooth(cfg.BLUETOOTH_PIN_GATE, on)
+        await self._send(self._thermostat.async_set_bluetooth(cfg.BLUETOOTH_PIN_GATE, on))
 
 
 def setting_switches(eq3: Thermostat) -> list:

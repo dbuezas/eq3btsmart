@@ -89,6 +89,8 @@ class Valve:
         if self.version < 200 and value[0] not in (0x03, 0x11, 0x13, 0x14, 0x20, 0x40, 0x41, 0x45, 0x80):
             raise TimeoutError  # eQ-3's firmware drops what it does not know
         setters = {0x0E: (5, 2), 0x15: (7, 2), 0x1A: (9, 1), 0xE0: (10, 1), 0x17: (11, 2)}
+        if value[0] in setters and value[0] in self.refuse:
+            return tagged(*[0xFF] * setters[value[0]][1])
         if value[0] in setters:
             offset, n = setters[value[0]]
             self.settings[offset : offset + n] = value[1 : 1 + n]
@@ -917,3 +919,39 @@ async def test_a_status_push_ahead_of_the_answer_is_not_the_answer(hass, valve):
     device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
     with pytest.raises(HomeAssistantError, match="refused"):
         await hass.services.async_call(DOMAIN, "unpair_all", {"device_id": device.id}, blocking=True)
+
+
+async def test_two_changes_at_once_both_stay(hass, valve):
+    await setup_trv(hass)
+    valve.push_first = True  # answers come late, so the two calls overlap
+    valve.settings[7] = 0x03
+    await asyncio.gather(
+        set_entity(hass, "switch", "turn_on", "switch.trv_idle_screen_clock"),
+        set_entity(hass, "switch", "turn_on", "switch.trv_idle_screen_valve"),
+    )
+    assert valve.settings[7] == 0x0F
+
+
+async def test_a_refused_setting_is_reported(hass, valve):
+    await setup_trv(hass)
+    valve.refuse = {0x17}
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await set_entity(hass, "select", "select_option", "select.trv_descaling", option="Never")
+    assert state(hass, "select.trv_descaling") == "Every week"
+
+
+async def test_a_dropped_link_does_not_silence_the_radio(hass, valve):
+    valve.radio = False
+    original = valve.answer
+
+    def dropped(value):
+        if value[0] == 0x51:
+            raise Exception("Device not found")
+        return original(value)
+
+    valve.answer = dropped
+    await setup_trv(hass, bthome=False)
+    valve.answer, valve.radio = original, True
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    assert state(hass, "text.trv_bluetooth_name") == "TRV"  # asked again on the next scan

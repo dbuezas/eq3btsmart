@@ -44,7 +44,4 @@ class BluetoothName(EQ3ConfigEntity, TextEntity):
         # The limit is in UTF-8 bytes, not characters, and the thermostat says how many.
         if len(value.encode("utf-8")) > self.native_max:
             raise HomeAssistantError(f"The name fits {self.native_max} bytes of UTF-8")
-        try:
-            await self._thermostat.async_set_adv_name(value)
-        except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
+        await self._send(self._thermostat.async_set_adv_name(value))

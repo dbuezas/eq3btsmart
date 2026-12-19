@@ -106,6 +106,9 @@ class Thermostat:
         self.access: Access | None = None
         self.adv_interval: int | None = None
         self.adv_name: Name | None = None
+        # One 2.0x exchange at a time: a read-modify-write must not interleave with another, and
+        # two waiters for the same answer would both take the first one.
+        self._exchange = asyncio.Lock()
         self._waiters: list = []  # (match, future): commands waiting for their own answer
         self._radio_asked_after: datetime | None = None  # the radio was silent: ask again after
 
@@ -210,13 +213,13 @@ class Thermostat:
             parsed = self.parse_schedule(data)
             self._schedule[parsed.day] = parsed
 
-        elif cfg.is_tagged(data, cfg.READ_SETTINGS) and len(data) >= 15:
+        elif cfg.is_settings_reply(data):
             self.settings = Settings.parse(data)
-        elif cfg.is_tagged(data, cfg.ADV_INTERVAL) and 1 <= data[2] <= 3:
+        elif cfg.is_adv_interval_reply(data):
             self.adv_interval = data[2]
-        elif data[0] == cfg.KEY and len(data) >= 13 and data[1] in (1, 2):
+        elif cfg.is_access_reply(data):
             self.access = Access.parse(data)
-        elif data[0] == cfg.NAME and len(data) >= 4:
+        elif cfg.is_name_reply(data):
             self.adv_name = Name.parse(data)
 
         # 01 <version> 00 00 <serial>. A 2.0x answer also starts with 01 and is padded with zeros to
@@ -544,32 +547,34 @@ class Thermostat:
             self._waiters.remove(waiter)
 
     async def _async_read_settings(self) -> Settings:
-        await self._async_ask(bytes([cfg.READ_SETTINGS]), lambda d: cfg.is_tagged(d, cfg.READ_SETTINGS) and len(d) >= 15)
-        assert self.settings
-        return self.settings
+        return Settings.parse(await self._async_ask(bytes([cfg.READ_SETTINGS]), cfg.is_settings_reply))
 
     async def _async_read_access(self) -> Access:
-        await self._async_ask(cfg.READ_KEY, lambda d: d[0] == cfg.KEY and len(d) >= 13)
-        assert self.access
-        return self.access
+        return Access.parse(await self._async_ask(cfg.READ_KEY, cfg.is_access_reply))
 
     async def async_read_config(self):
         """Ask which firmware it runs, once, and on 2.0x read every setting."""
+        async with self._exchange:
+            await self._async_read_config()
+
+    async def _async_read_config(self):
         if self._device_data is None:
             await self._async_ask(bytes([PROP_ID_QUERY]), _is_info_reply)
         if not self.custom_firmware:
             return
         await self._async_read_settings()
-        await self._async_ask(cfg.set_adv_interval(0), lambda d: cfg.is_tagged(d, cfg.ADV_INTERVAL))
+        await self._async_ask(cfg.set_adv_interval(0), cfg.is_adv_interval_reply)
         # Answered by the radio: one still on eQ-3's firmware drops them, so after a silence they
         # are not asked again for a day (each would wait out the timeout).
         if self._radio_asked_after and datetime.now() < self._radio_asked_after:
             return
         try:
             await self._async_read_access()
-            await self._async_ask(cfg.READ_NAME, lambda d: d[0] == cfg.NAME and d[1] == 0x02)
+            await self._async_ask(cfg.READ_NAME, lambda d: cfg.is_name_reply(d, 0x02))
             self._radio_asked_after = None
-        except Exception as ex:  # noqa: BLE001
+        except TimeoutError as ex:
+            # No answer while the thermostat chip answered: the radio is still eQ-3's. A dropped
+            # link or a refused key is not that, and the next scan asks again.
             self._radio_asked_after = datetime.now() + timedelta(days=1)
             _LOGGER.debug("[%s] the radio did not answer: %s", self.name, ex)
 
@@ -579,6 +584,10 @@ class Thermostat:
         The settings are read first: a command carries two values, and the other one, or the other
         bits of the screen mask, may have been changed on the thermostat or in the web app.
         """
+        async with self._exchange:
+            await self._async_change_settings(changes)
+
+    async def _async_change_settings(self, changes):
         now = await self._async_read_settings()
         new = replace(now, **{k: v(getattr(now, k)) if callable(v) else v for k, v in changes.items()})
         commands = []
@@ -592,17 +601,21 @@ class Thermostat:
             commands.append(cfg.set_autodetect(new.window_autodetect))
         if (now.descale, now.descale_battery_skip) != (new.descale, new.descale_battery_skip):
             commands.append(cfg.set_descale(new.descale, new.descale_battery_skip))
-        for command in commands:
-            await self._async_ask(command, lambda d, tag=command[0]: cfg.is_tagged(d, tag))
-        # What the thermostat holds now, rather than what was asked for.
-        await self._async_read_settings()
+        try:
+            for command in commands:
+                await self._async_checked(command)
+        finally:
+            # What the thermostat holds now, rather than what was asked for.
+            await self._async_read_settings()
 
     async def async_set_adv_interval(self, choice: int):
-        await self._async_ask(cfg.set_adv_interval(choice), lambda d: cfg.is_tagged(d, cfg.ADV_INTERVAL))
+        async with self._exchange:
+            await self._async_checked(cfg.set_adv_interval(choice))
 
     async def async_read_access(self) -> Access:
         """The radio's report, read now: whether a key is in force, and the PIN gate."""
-        return await self._async_read_access()
+        async with self._exchange:
+            return await self._async_read_access()
 
     def uses_key_from_options(self) -> bool:
         """Commands go over the encrypted channel and fail rather than fall back to plain."""
@@ -610,13 +623,14 @@ class Thermostat:
         return bool(key and key.required)
 
     async def async_set_bluetooth(self, item: int, on: bool):
-        await self._async_ask(cfg.set_bluetooth(item, on), lambda d: cfg.is_tagged(d, cfg.BLUETOOTH))
-        await self._async_read_access()  # the report carries the switch
+        async with self._exchange:
+            await self._async_checked(cfg.set_bluetooth(item, on))
+            await self._async_read_access()  # the report carries the switch
 
     async def async_set_adv_name(self, name: str):
-        writes = cfg.set_name(name)
-        for command in writes:  # every write answers the name in force
-            reply = await self._async_ask(command, lambda d, sub=command[1]: d[0] == cfg.NAME and d[1] == sub)
+        async with self._exchange:
+            for command in cfg.set_name(name):  # every write answers the name in force
+                reply = await self._async_ask(command, lambda d, sub=command[1]: cfg.is_name_reply(d, sub))
         result = reply[2]
         if result:
             reason = {1: "those bytes may not be aired"}.get(result, "the thermostat could not store it")
@@ -629,10 +643,12 @@ class Thermostat:
             raise ValueError(f"The thermostat refused the command {command[:1].hex()}")
 
     async def async_set_pin(self, pin: str):
-        await self._async_checked(cfg.set_pin(pin))
+        async with self._exchange:
+            await self._async_checked(cfg.set_pin(pin))
 
     async def async_unpair_all(self):
-        await self._async_checked(cfg.UNPAIR_ALL)
+        async with self._exchange:
+            await self._async_checked(cfg.UNPAIR_ALL)
 
     async def async_play_sound(self, sound: int):
         await self._conn.async_make_request(cfg.play_sound(sound))

@@ -244,7 +244,7 @@ class SettingNumber(EQ3ConfigEntity, NumberEntity):
         return self._value()
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._thermostat.async_change_settings(**{self._field: int(value)})
+        await self._send(self._thermostat.async_change_settings(**{self._field: int(value)}))
 
 
 def setting_numbers(eq3: Thermostat) -> list:
