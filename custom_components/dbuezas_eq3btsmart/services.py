@@ -19,13 +19,24 @@ NO_TEXT_ANSWER = "out of reach, or its radio is not on the 2.0x firmware"
 TARGET = {vol.Required(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
 
 
+def _entries(device) -> list[str]:
+    """The config entries of a device. Since 2026.10 a device has one (`config_entry_id`) and reading
+    `config_entries` is deprecated (gone in 2027.10). An older Home Assistant has only the list; so
+    does a merged device from before the split (an eQ-3 and a BTHome entry), whose one entry may be
+    BTHome's, and reading its list is not deprecated."""
+    if device is None:
+        return []
+    if getattr(device, "is_composite_device", False) or not hasattr(device, "config_entry_id"):
+        return list(device.config_entries)
+    return [device.config_entry_id]
+
+
 def _thermostats(hass: HomeAssistant, call: ServiceCall) -> list[Thermostat]:
     registry = dr.async_get(hass)
     found = []
     for device_id in call.data[ATTR_DEVICE_ID]:
         device = registry.async_get(device_id)
-        # A device has one config entry; `config_entries` is deprecated (gone in 2027.10).
-        for entry_id in [device.config_entry_id] if device else ():
+        for entry_id in _entries(device):
             if thermostat := hass.data.get(DOMAIN, {}).get(entry_id):
                 found.append(thermostat)
     if not found:
