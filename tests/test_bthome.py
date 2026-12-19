@@ -1000,3 +1000,54 @@ async def test_set_away_until_on_a_device_with_setting_switches(hass, valve):
         DOMAIN, "set_away_until",
         {"device_id": device.id, "away_until": "2030-01-01 12:00", "temperature": 12}, blocking=True,
     )
+
+
+# ---- what only the broadcast carries --------------------------------------------------------------
+
+
+async def test_battery_voltage_and_link_in_use_from_the_broadcast(hass, valve):
+    await setup_trv(hass)
+    assert state(hass, "sensor.trv_battery_voltage") == "2.889"
+    assert state(hass, "binary_sensor.trv_link_in_use") == "off"
+    await broadcast(hass, flags()[:8] + b"\x01" + flags()[9:])
+    assert state(hass, "binary_sensor.trv_link_in_use") == "on"
+    # The status read does not take the voltage away (it is not in the status).
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    assert state(hass, "sensor.trv_battery_voltage") == "2.889"
+
+
+async def test_a_2_00_radio_gets_no_link_in_use(hass, valve):
+    await setup(hass, "bthome")
+    await broadcast(hass, numbers(11, 20, 50), bytes([0x40, 9, 1, 0x0F, 0, 0x15, 0, 0x1F, 0, 0x2D, 0]))
+    await setup(hass, DOMAIN, title="TRV", data={"name": "TRV", "mac": MAC})
+    assert hass.states.get("binary_sensor.trv_link_in_use") is None
+    assert state(hass, "sensor.trv_battery_voltage") == "2.889"
+
+
+async def test_the_buttons_and_the_wheel(hass, valve):
+    await setup_trv(hass)
+    # Set C: packet id, the centre, left and right buttons, then the wheel (PROTOCOL.md 3).
+    await broadcast(hass, bytes([0x40, 0x00, 7, 0x3A, 0, 0x3A, 4, 0x3A, 0, 0x3C, 0, 0]))
+    assert hass.states.get("event.trv_mode_button").attributes["event_type"] == "long_press"
+    assert state(hass, "event.trv_boost_button") == "unknown"
+    await broadcast(hass, bytes([0x40, 0x00, 8, 0x3A, 0, 0x3A, 0, 0x3A, 0, 0x3C, 2, 3]))
+    wheel = hass.states.get("event.trv_wheel")
+    assert (wheel.attributes["event_type"], wheel.attributes["steps"]) == ("rotate_right", 3)
+    await broadcast(hass, bytes([0x40, 0x00, 9, 0x3A, 1, 0x3A, 0, 0x3A, 0, 0x3C, 0, 0]))
+    assert hass.states.get("event.trv_boost_button").attributes["event_type"] == "press"
+
+
+async def test_eq3_firmware_gets_no_broadcast_entities(hass, valve):
+    valve.version = 148
+    await setup_trv(hass, bthome=False)
+    assert hass.states.get("sensor.trv_battery_voltage") is None
+    assert hass.states.get("event.trv_boost_button") is None
+
+
+async def test_broadcast_entities_do_not_wait_for_a_connection(hass, valve):
+    valve.reachable = False  # a phone holds the link
+    await setup_trv(hass)
+    assert state(hass, "sensor.trv_battery_voltage") == "2.889"
+    await broadcast(hass, bytes([0x40, 0x00, 7, 0x3A, 1, 0x3A, 0, 0x3A, 0, 0x3C, 0, 0]))
+    assert hass.states.get("event.trv_boost_button").attributes["event_type"] == "press"

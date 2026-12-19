@@ -67,15 +67,19 @@ class EQ3ConfigEntity(EQ3Entity):
 
 @callback
 def async_add_on_custom_firmware(
-    entry: ConfigEntry, thermostat: Thermostat, async_add_entities: AddEntitiesCallback, make
+    entry: ConfigEntry, thermostat: Thermostat, async_add_entities: AddEntitiesCallback, make,
+    when=None,
 ) -> None:
-    """Add the 2.0x firmware's entities once the thermostat says it runs it; never on eQ-3's."""
+    """Add the 2.0x firmware's entities once the thermostat says it runs it; never on eQ-3's.
+
+    when: another condition instead, for something only some 2.0x versions send.
+    """
     added = False
 
     @callback
     def check() -> None:
         nonlocal added
-        if not added and thermostat.custom_firmware:
+        if not added and (when() if when else thermostat.custom_firmware):
             added = True
             async_add_entities(make())
 
