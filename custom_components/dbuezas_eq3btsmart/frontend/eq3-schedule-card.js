@@ -27,7 +27,7 @@ function chosenThermostat(config, hass, picked) {
   const all = hass ? thermostats(hass) : [];
   return (all.find((t) => t.id === picked) || all[0] || {}).id || null;
 }
-const pickerHtml = (hass, current) => `<select class="pick" aria-label="Thermostat">${thermostats(hass).map((t) =>
+const pickerHtml = (hass, current, disabled = false) => `<select class="pick" aria-label="Thermostat" ${disabled ? "disabled" : ""}>${thermostats(hass).map((t) =>
   `<option value="${t.id}" ${t.id === current ? "selected" : ""}>${t.name.replace(/[&<>"]/g, "")}</option>`).join("")}</select>`;
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
@@ -336,7 +336,7 @@ class Eq3ScheduleCard extends HTMLElement {
     const status = this._busy || (this._changed ? "Not saved"
       : this._readAt ? `Read ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
-      <div class="head"><div class="name">${this._config.entity || !this._hass ? esc(name) : pickerHtml(this._hass, this._entity)}</div><div class="status">${esc(status)}</div>
+      <div class="head"><div class="name">${this._config.entity || !this._hass ? esc(name) : pickerHtml(this._hass, this._entity, !!this._busy)}</div><div class="status">${esc(status)}</div>
         <button data-act="reload" ${this._busy || !this._entity ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
       ${this._week ? this._weekHtml() + this._editorHtml()
         : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week, or start from a preset.</div>`}
@@ -440,6 +440,7 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _pick(entity) {
+    if (this._busy) { this._renderAll(); return; } // a read or a save belongs to the one shown
     if (entity === this._entity) return;
     if (this._changed && !confirm("Drop the changes that are not saved?")) { this._renderAll(); return; }
     this._picked = entity;

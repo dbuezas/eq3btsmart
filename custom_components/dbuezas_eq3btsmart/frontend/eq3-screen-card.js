@@ -28,7 +28,7 @@ function chosenThermostat(config, hass, picked) {
   const all = hass ? thermostats(hass) : [];
   return (all.find((t) => t.id === picked) || all[0] || {}).id || null;
 }
-const pickerHtml = (hass, current) => `<select class="pick" aria-label="Thermostat">${thermostats(hass).map((t) =>
+const pickerHtml = (hass, current, disabled = false) => `<select class="pick" aria-label="Thermostat" ${disabled ? "disabled" : ""}>${thermostats(hass).map((t) =>
   `<option value="${t.id}" ${t.id === current ? "selected" : ""}>${t.name.replace(/[&<>"]/g, "")}</option>`).join("")}</select>`;
 
 // lcd_tables.ts: [slot][segment a..g] -> bit. Slot 0 is the rightmost digit.
