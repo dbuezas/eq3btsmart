@@ -9,12 +9,10 @@ A modernized temporary replacement for the native Home Assistant component.
 
 ## Installation
 
-> **Version 7 is in beta.** It is made for thermostats on my
+> **Version 7** is made for thermostats on my
 > [2.0x firmware](https://github.com/dbuezas/eq3-custom-fw), which broadcast their state over
-> BTHome, and it still works with the stock firmware. It is published as a pre-release, so HACS
-> does not install it by default: `HACS` > `dbuezas_eq3btsmart` > `⋮` > `Redownload`, turn on
-> `Show beta versions`, pick the newest `7.0.0-beta` version, then restart Home Assistant.
-> Some options and entities of version 6 are gone (see below).
+> BTHome, and it still works with the stock firmware. Some options and entities of version 6 are
+> gone (see below).
 
 ### Option 1: [HACS](https://hacs.xyz/) Link
 
