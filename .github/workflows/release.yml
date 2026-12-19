@@ -1,7 +1,7 @@
 name: Release
 
-# A merge to main that changes the version in manifest.json publishes that version: the tag
-# v<version> is created on that commit. Pushing such a tag by hand publishes it too.
+# The only way to publish a version: merge to main a change of the version in manifest.json. The tag
+# v<version> is created on that commit, with the release. If a run fails, re-run it in Actions.
 # The release carries the integration as a zip, which HACS installs (zip_release in hacs.json):
 # GitHub counts the downloads of that file. A version with a "-" is published as a pre-release.
 
@@ -9,8 +9,6 @@ on:
   push:
     branches: [main]
     paths: [custom_components/dbuezas_eq3btsmart/manifest.json]
-    tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -32,10 +30,6 @@ jobs:
         run: |
           version=$(python3 -c 'import json; print(json.load(open("custom_components/dbuezas_eq3btsmart/manifest.json"))["version"])')
           tag="v$version"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
-            echo "::error::manifest.json says $version, but the tag is $GITHUB_REF_NAME"
-            exit 1
-          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag is already released: nothing to do"
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -58,7 +52,7 @@ jobs:
         run: |
           cd custom_components/dbuezas_eq3btsmart
           find . -name __pycache__ -prune -o -type f -print | sort | zip -q -@ "$GITHUB_WORKSPACE/dbuezas_eq3btsmart.zip"
-      - name: Publish the release (and its tag, on this commit, if it is not there yet)
+      - name: Publish the release and its tag, on this commit
         if: steps.version.outputs.publish == 'true'
         env:
           TAG: ${{ steps.version.outputs.tag }}
