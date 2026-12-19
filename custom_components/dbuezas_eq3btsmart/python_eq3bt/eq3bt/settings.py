@@ -185,3 +185,28 @@ def set_name(name: str) -> list[bytes]:
         for off in range(0, len(raw), 8)
     ]
     return [*writes, bytes([NAME, 0x01, len(raw), 0xA5])]
+
+
+# ---- the screen mirror and the buttons (PROTOCOL.md 5.5, 5.8) --------------------------------------
+
+SCREEN_MIRROR = 0x23
+SCREEN_ONCE, SCREEN_LEASE, SCREEN_CANCEL = 0, 1, 2  # 23 01 sends every change for 10 s: renew it
+SCREEN_BYTES = 13
+PRESS = 0x19
+# cmd 0x19 codes: the buttons, a wheel detent, or 0x80 | bits for several buttons held at once
+# (bit 0 BOOST, 1 MODE, 2 COMFORT). Hold is in half-seconds, 1..20; 0 is a tap.
+PRESS_BOOST, PRESS_MODE, PRESS_COMFORT, WHEEL_RIGHT, WHEEL_LEFT = 1, 2, 3, 4, 5
+PRESS_LOCK_GRIP = 0x86  # MODE + COMFORT, the child-lock gesture
+
+
+def is_screen_reply(data: bytes) -> bool:
+    """`01 23` + the 13 segment bytes: the answer to 23 00/01, and every push of a lease."""
+    return is_tagged(data, SCREEN_MIRROR) and len(data) >= 2 + SCREEN_BYTES
+
+
+def screen(mode: int) -> bytes:
+    return bytes([SCREEN_MIRROR, mode])
+
+
+def press(what: int, hold: int = 0) -> bytes:
+    return bytes([PRESS, what, hold])

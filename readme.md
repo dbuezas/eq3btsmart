@@ -132,6 +132,19 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   as before. If the key in the options is not the one on the thermostat, the commands fail and
   the log says so. A key that only BTHome has and the thermostat refuses is skipped, with a
   warning: commands then go without encryption, as before.
+- **The screen card**: the thermostat's screen, live, with its buttons, on any dashboard. It comes
+  with the integration; add it from the card picker ("eQ-3 thermostat screen"), or in YAML:
+
+  ```yaml
+  type: custom:eq3-screen-card
+  entity: climate.living_thermostat
+  ```
+
+  While a card is open and visible, the integration keeps the link to the thermostat open and the
+  thermostat sends each change of its screen. When the last card closes, it stops. A screen left
+  open with no press for 10 minutes pauses, to save the battery: tap it to watch again. Tap a
+  button to press it; hold MODE or COMFORT for a long press, or both for the child lock. BOOST has
+  no long press here: on the thermostat that is the pairing gesture. Needs the 2.0x firmware.
 - From the BTHome broadcast, the 2.0x firmware also gives: the battery voltage; "Link in use"
   (some client holds the thermostat's only link, so another cannot connect; from 2.01 on); and
   the buttons and the wheel as event entities (Boost, Mode and Comfort button, Wheel), with

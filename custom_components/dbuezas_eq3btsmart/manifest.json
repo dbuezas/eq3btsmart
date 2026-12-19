@@ -5,11 +5,11 @@
   "issue_tracker": "https://github.com/dbuezas/eq3btsmart/issues",
   "requirements": ["construct==2.10.70"],
   "dependencies": ["bluetooth"],
-  "after_dependencies": ["bthome"],
+  "after_dependencies": ["bthome", "frontend", "http"],
   "codeowners": ["@dbuezas", "@rytilahti", "@lkempf"],
   "iot_class": "local_push",
   "loggers": ["bleak", "eq3bt"],
-  "version": "7.0.0-beta.5",
+  "version": "7.0.0-beta.6",
   "config_flow": true,
   "quality_scale": "platinum",
   "bluetooth": [

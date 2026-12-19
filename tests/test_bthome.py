@@ -59,6 +59,8 @@ class Valve:
         self.name_result = 0
         self.radio = True  # False: the radio is still eQ-3's and drops 51 and 5B
         self.push_first = False
+        self.screen = bytes(range(13))
+        self.screen_mode = None  # the last 23 xx
 
     async def request(self, connection, value):
         if self.gates:
@@ -91,6 +93,11 @@ class Valve:
             raise TimeoutError  # eQ-3's firmware drops what it does not know
         if value[0] >= 0x15 and value[0] not in (0x40, 0x41, 0x45, 0x80) and not self.radio:
             return None  # dropped by eQ-3's radio: only the status push comes
+        if value[0] == 0x23:
+            self.screen_mode = value[1]
+            return tagged(*self.screen)
+        if value[0] == 0x19:
+            return tagged(value[1])
         setters = {0x0E: (5, 2), 0x15: (7, 2), 0x1A: (9, 1), 0xE0: (10, 1), 0x17: (11, 2)}
         if value[0] in setters and value[0] in self.refuse:
             return tagged(*[0xFF] * setters[value[0]][1])
@@ -1051,3 +1058,101 @@ async def test_broadcast_entities_do_not_wait_for_a_connection(hass, valve):
     assert state(hass, "sensor.trv_battery_voltage") == "2.889"
     await broadcast(hass, bytes([0x40, 0x00, 7, 0x3A, 1, 0x3A, 0, 0x3A, 0, 0x3C, 0, 0]))
     assert hass.states.get("event.trv_boost_button").attributes["event_type"] == "press"
+
+
+# ---- the screen card ------------------------------------------------------------------------------
+
+SCREEN = f"custom_components.{DOMAIN}.screen"
+
+
+async def watch(hass, hass_ws_client, entity_id=CLIMATE):
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/screen/subscribe", "entity_id": entity_id})
+    result = await client.receive_json()
+    return client, result
+
+
+async def next_state(client):
+    msg = await asyncio.wait_for(client.receive_json(), 5)
+    assert msg["type"] == "event", msg
+    return msg["event"]
+
+
+async def test_the_screen_is_sent_while_a_card_watches(hass, valve, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(f"{SCREEN}.RENEW", 0.05)
+    await setup_trv(hass)
+    client, result = await watch(hass, hass_ws_client)
+    assert result["success"]
+    state = await next_state(client)
+    while not state["live"]:
+        state = await next_state(client)
+    assert state == {"segments": bytes(range(13)).hex(), "live": True, "paused": False}
+    # A push between renewals reaches the card too, and only the screen's watchers.
+    thermostat = hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))]
+    thermostat._conn._callback(bytearray(b"\x01\x23" + bytes([0xFF] * 13)))
+    while (state := await next_state(client))["segments"] != "ff" * 13:
+        pass
+    await asyncio.sleep(0.2)
+    renewals = [c for c in valve.commands if c == bytes([0x23, 0x01])]
+    assert len(renewals) >= 3  # renewed, so the lease and the link stay up
+    # The last card leaves: the lease is ended at once.
+    await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": result["id"]})
+    await asyncio.sleep(0.2)
+    assert valve.commands[-1] == bytes([0x23, 0x02])
+    count = len(valve.commands)
+    await asyncio.sleep(0.2)
+    assert len(valve.commands) == count  # nothing more is sent
+
+
+async def test_the_screen_pauses_when_nobody_presses(hass, valve, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(f"{SCREEN}.RENEW", 0.05)
+    monkeypatch.setattr(f"{SCREEN}.IDLE", 0.3)
+    await setup_trv(hass)
+    client, _ = await watch(hass, hass_ws_client)
+    while not (await next_state(client))["paused"]:
+        pass
+    await asyncio.sleep(0.1)
+    assert valve.commands[-1] == bytes([0x23, 0x02])
+    await client.send_json_auto_id({"type": f"{DOMAIN}/screen/wake", "entity_id": CLIMATE})
+    while (state := await next_state(client))["paused"] or not state["live"]:
+        pass
+    assert valve.commands[-1] == bytes([0x23, 0x01])
+
+
+async def test_the_buttons(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    client = await hass_ws_client(hass)
+    for what, hold in ((2, 4), (0x86, 4), (1, 4), (4, 0)):
+        await client.send_json_auto_id(
+            {"type": f"{DOMAIN}/screen/press", "entity_id": CLIMATE, "what": what, "hold": hold}
+        )
+        assert (await client.receive_json())["success"]
+    presses = [c.hex() for c in valve.commands if c[0] == 0x19]
+    assert presses == ["190204", "198604", "190100", "190400"]  # a long BOOST is sent as a tap
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/screen/press", "entity_id": CLIMATE, "what": 0x81, "hold": 0}
+    )
+    assert not (await client.receive_json())["success"]
+
+
+async def test_the_screen_needs_the_2_0x_firmware(hass, valve, hass_ws_client):
+    valve.version = 148
+    await setup_trv(hass, bthome=False)
+    _, result = await watch(hass, hass_ws_client)
+    assert result["error"]["code"] == "not_supported"
+    _, result = await watch(hass, hass_ws_client, "sensor.trv_valve")
+    assert result["error"]["code"] == "not_supported"
+    _, result = await watch(hass, hass_ws_client, "climate.nothing")
+    assert result["error"]["code"] == "not_found"
+
+
+async def test_the_card_is_unknown_to_the_screen_of_eq3_firmware(hass, valve):
+    """The library: a screen frame is not taken for the version answer, and wakes no entity."""
+    await setup_trv(hass)
+    thermostat = hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))]
+    updates = []
+    thermostat.register_update_callback(lambda: updates.append(1))
+    thermostat._conn._callback(bytearray(b"\x01\x23\x00\x00" + b"1" * 11))
+    assert thermostat.firmware_version == "202"
+    assert thermostat.screen == b"\x00\x00" + b"1" * 11
+    assert updates == []

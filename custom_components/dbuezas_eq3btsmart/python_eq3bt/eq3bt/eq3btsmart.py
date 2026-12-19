@@ -100,6 +100,8 @@ class Thermostat:
         self.battery_voltage: float | None = None
         self.link_taken: bool | None = None  # some client holds the link (2.01 and later)
         self._button_callbacks: list = []
+        self.screen: bytes | None = None  # the 13 segment bytes of the last screen frame
+        self._screen_callbacks: list = []
         self.room_temperature: float | None = None
         # None without BTHome sensors, as on stock firmware.
         self.advertising: bool | None = None
@@ -232,6 +234,14 @@ class Thermostat:
         elif data[0] == PROP_SCHEDULE_RETURN:
             parsed = self.parse_schedule(data)
             self._schedule[parsed.day] = parsed
+
+        elif cfg.is_screen_reply(data):
+            # Before the info reply, which also starts with 01 and is as long. Up to two a second
+            # while a lease runs: they go only to the screen's watchers, not to every entity.
+            self.screen = bytes(data[2 : 2 + cfg.SCREEN_BYTES])
+            updated = False
+            for on_screen in list(self._screen_callbacks):
+                on_screen(self.screen)
 
         elif cfg.is_settings_reply(data):
             self.settings = Settings.parse(data)
@@ -687,6 +697,25 @@ class Thermostat:
     async def async_unpair_all(self):
         async with self._exchange:
             await self._async_checked(cfg.UNPAIR_ALL)
+
+    def register_screen_callback(self, on_screen):
+        """on_screen(13 segment bytes) for each screen frame: an answer or a push of the lease."""
+        self._screen_callbacks.append(on_screen)
+        return lambda: self._screen_callbacks.remove(on_screen)
+
+    async def async_screen_lease(self):
+        """Ask for the screen, and to be sent each change for the next 10 seconds."""
+        async with self._exchange:
+            await self._async_ask(cfg.screen(cfg.SCREEN_LEASE), cfg.is_screen_reply)
+
+    async def async_screen_cancel(self):
+        """Stop the pushes now, rather than when the lease runs out."""
+        await self._conn.async_make_request(cfg.screen(cfg.SCREEN_CANCEL))
+
+    async def async_press(self, what: int, hold: int = 0):
+        """Press a button or turn the wheel, as a person would."""
+        async with self._exchange:
+            await self._async_ask(cfg.press(what, hold), lambda d: cfg.is_tagged(d, cfg.PRESS))
 
     async def async_play_sound(self, sound: int):
         await self._conn.async_make_request(cfg.play_sound(sound))
