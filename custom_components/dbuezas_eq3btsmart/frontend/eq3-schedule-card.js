@@ -201,6 +201,7 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _refresh() {
+    if (!this._entity) return;
     this._run("Reading the seven days from the thermostat…", () => this._ws("refresh"), (r) => this._show(r));
   }
 
@@ -336,7 +337,7 @@ class Eq3ScheduleCard extends HTMLElement {
       : this._readAt ? `Read ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
       <div class="head"><div class="name">${this._config.entity || !this._hass ? esc(name) : pickerHtml(this._hass, this._entity)}</div><div class="status">${esc(status)}</div>
-        <button data-act="reload" ${this._busy ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
+        <button data-act="reload" ${this._busy || !this._entity ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
       ${this._week ? this._weekHtml() + this._editorHtml()
         : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week, or start from a preset.</div>`}
       ${this._hass ? this._presetsHtml() : ""}

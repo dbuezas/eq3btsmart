@@ -277,7 +277,7 @@ class Eq3ScreenCard extends HTMLElement {
 
   _wanted() {
     if (!this._watch || !this.isConnected || !this._hass || !this._config || document.visibilityState !== "visible") return null;
-    return `${this._entity}`;
+    return this._entity || null;
   }
 
   _reconcile() {
@@ -306,6 +306,7 @@ class Eq3ScreenCard extends HTMLElement {
   }
 
   _toggleWatch() {
+    if (!this._watch && !this._entity) return; // no thermostat to watch
     this._watch = !this._watch;
     this._watching = this._entity; // a watch is for this thermostat only
     if (!this._watch) this._state = null;
@@ -397,7 +398,9 @@ class Eq3ScreenCard extends HTMLElement {
     const status = this._root.querySelector(".status");
     status.textContent = text;
     status.className = `status ${cls}`;
-    this._root.querySelector("button.link").textContent = this._watch ? "Disconnect" : "Connect";
+    const link = this._root.querySelector("button.link");
+    link.textContent = this._watch ? "Disconnect" : "Connect";
+    link.disabled = !this._entity && !this._watch;
     for (const b of this._root.querySelectorAll("button[data-what]")) b.disabled = !this._watch;
   }
 
