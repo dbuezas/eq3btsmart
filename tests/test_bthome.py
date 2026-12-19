@@ -1305,3 +1305,24 @@ async def test_a_partial_read_keeps_the_time_of_the_last_full_read(hass, valve, 
     )
     result = (await schedule(hass, hass_ws_client, "get"))["result"]
     assert result["read_at"] == first and result["week"]["tue"] == [{"temp": 19.0, "until": "24:00"}]
+
+
+async def test_days_written_before_a_failure_are_kept(hass, valve, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(f"{LIB}.eq3btsmart.REPLY_TIMEOUT", 0.2)
+    await setup_trv(hass)
+    await schedule(hass, hass_ws_client, "refresh")
+    original = valve.answer
+
+    def out_of_range_after_the_weekend(value):
+        if value[0] == 0x10 and value[1] != 7 or value[0] == 0x20:
+            raise TimeoutError
+        return original(value)
+
+    valve.answer = out_of_range_after_the_weekend
+    weekend = [{"temp": 22.0, "until": "24:00"}]
+    week = {d: DAY for d in DAYS_} | {"sat": weekend, "sun": weekend, "wed": weekend}
+    result = await schedule(hass, hass_ws_client, "set", week=week)
+    assert not result["success"]
+    seen = (await schedule(hass, hass_ws_client, "get"))["result"]["week"]
+    assert seen["sat"] == seen["sun"] == weekend  # written and acknowledged
+    assert seen["wed"] == DAY  # never stored

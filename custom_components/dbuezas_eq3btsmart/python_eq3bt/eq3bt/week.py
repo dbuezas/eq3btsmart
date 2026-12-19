@@ -11,6 +11,7 @@ SCHEDULE_WRITE, SCHEDULE_READ, SCHEDULE_REPLY = 0x10, 0x20, 0x21
 DAYS = {"sat": 0, "sun": 1, "mon": 2, "tue": 3, "wed": 4, "thu": 5, "fri": 6}
 WEEKEND, WEEKDAYS = ("sat", "sun"), ("mon", "tue", "wed", "thu", "fri")
 GROUP_WEEKEND, GROUP_WEEKDAYS, GROUP_ALL = 7, 8, 9
+GROUP_DAYS = {GROUP_WEEKEND: [0, 1], GROUP_WEEKDAYS: [2, 3, 4, 5, 6], GROUP_ALL: list(range(7))}
 SLOTS = 7
 END = 144  # 24:00 in ten-minute steps
 

@@ -178,7 +178,7 @@ const STYLE = `
   .status.live::before { background: var(--success-color, #43a047); }
   .status.busy::before { background: var(--warning-color, #ffa600); }
   button.link { flex: 0 0 auto; height: 34px; padding: 0 14px; font-weight: 500; touch-action: auto; }
-  button:disabled { opacity: .45; cursor: default; }
+  button:disabled { opacity: .45; cursor: default; pointer-events: none; }
   .hint { margin: 6px 4px 0; font-size: .8em; color: var(--secondary-text-color); }
   .error { color: var(--error-color); margin: 8px 4px 0; }
 `;
@@ -368,7 +368,7 @@ class Eq3ScreenCard extends HTMLElement {
     const long = ROWS.flat().find((k) => k.what === what).long;
     button.addEventListener("contextmenu", (e) => e.preventDefault());
     button.addEventListener("pointerdown", (e) => {
-      if (this._held.has(what)) return;
+      if (!this._watch || this._held.has(what)) return; // some browsers still deliver it to a disabled button
       e.preventDefault();
       button.setPointerCapture && button.setPointerCapture(e.pointerId);
       this._held.set(what, performance.now());
@@ -380,6 +380,7 @@ class Eq3ScreenCard extends HTMLElement {
 
   _release(what) {
     if (!this._held.has(what)) return;
+    if (!this._watch) { this._held.clear(); this._clearFill(what); return; }
     const longPress = (t0) => performance.now() - t0 >= LONG_MS;
     // MODE and COMFORT held together are one gesture, the child-lock grip, as on the thermostat.
     if ((what === MODE || what === COMFORT) && this._held.has(MODE) && this._held.has(COMFORT)) {

@@ -328,9 +328,17 @@ class Thermostat:
         return self._schedule
 
     def _learn_day(self, data: bytes) -> None:
-        """Keep a day of the week from a `21` answer or a `10` write to one day."""
+        """Keep a day of the week from a `21` answer."""
         name = {v: k for k, v in week_codec.DAYS.items()}[data[1]]
         self.known_week[name] = week_codec.decode_day(data)
+        self._week_changed()
+
+    def _learn_written(self, data: bytes) -> None:
+        """Keep the days an acknowledged `10` write stored: one day, or a group of them."""
+        periods = week_codec.decode_day(data)
+        names = {v: k for k, v in week_codec.DAYS.items()}
+        for day in week_codec.GROUP_DAYS.get(data[1], [data[1]]):
+            self.known_week[names[day]] = [dict(p) for p in periods]
         self._week_changed()
 
     def _week_changed(self) -> None:
@@ -354,9 +362,10 @@ class Thermostat:
                 "hours": hours,
             }
         )
-        await self._conn.async_make_request(data)
-        if data[1] < 7:
-            self._learn_day(data)
+        # Only an acknowledged write is the thermostat's week (02 02 <day>, on eQ-3's firmware too).
+        async with self._exchange:
+            await self._async_ask(data, week_codec.is_write_ack)
+        self._learn_written(data)
 
         parsed = self.parse_schedule(data)
         self._schedule[parsed.day] = parsed
@@ -771,7 +780,9 @@ class Thermostat:
             week_codec.validate_day(periods)
         async with self._exchange:
             for day, periods in week_codec.plan(week):
-                await self._async_ask(week_codec.encode_day(day, periods), week_codec.is_write_ack)
+                command = week_codec.encode_day(day, periods)
+                await self._async_ask(command, week_codec.is_write_ack)
+                self._learn_written(command)  # kept even if a later write or the read-back fails
             return await self._async_read_week()
 
     async def async_play_sound(self, sound: int):
