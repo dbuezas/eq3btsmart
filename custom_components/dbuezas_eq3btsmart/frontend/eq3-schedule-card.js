@@ -117,10 +117,7 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   setConfig(config) {
-    const before = this._entity;
     this._config = config;
-    const changed = before !== this._entity;
-    if (changed) { this._saved = null; this._week = null; this._loaded = null; this._msg = null; this._error = null; }
     this._renderAll();
     this._load();
   }
@@ -168,6 +165,7 @@ class Eq3ScheduleCard extends HTMLElement {
 
   _usePreset(week, what) {
     if (this._busy) return;
+    if (this._changed && !confirm("Drop the changes that are not saved?")) return;
     this._day = this._day || DAYS[(new Date().getDay() + 6) % 7];
     this._week = clone(week);
     this._msg = `${what} is on screen. Save to send it to this thermostat.`;
@@ -188,7 +186,15 @@ class Eq3ScheduleCard extends HTMLElement {
   }
 
   _load(merge = false) {
-    if (!this._hass || !this._config || !this._entity || this._busy) return;
+    if (!this._hass || !this._config || !this._entity) return;
+    // What is on screen belongs to one thermostat. Shown another one, however it came to be (a pick,
+    // the YAML, the picked one removed), the card starts over: nothing of the last one is kept.
+    if (this._stateFor !== this._entity) {
+      this._stateFor = this._entity;
+      this._saved = null; this._week = null; this._readAt = null; this._msg = null; this._error = null;
+      merge = false;
+    }
+    if (this._busy) return; // the run in progress loads this one when it ends
     if (this._loaded === this._entity && !merge) return;
     this._loaded = this._entity;
     this._run("Loading…", () => this._ws("get"), (r) => this._show(r, merge));
@@ -436,9 +442,8 @@ class Eq3ScheduleCard extends HTMLElement {
     if (this._changed && !confirm("Drop the changes that are not saved?")) { this._renderAll(); return; }
     this._picked = entity;
     localStorage.setItem(PICKED, entity);
-    this._saved = null; this._week = null; this._loaded = null; this._msg = null; this._error = null; this._readAt = null;
-    this._renderAll();
     this._load();
+    this._renderAll();
   }
 
   _onChange(e) {
