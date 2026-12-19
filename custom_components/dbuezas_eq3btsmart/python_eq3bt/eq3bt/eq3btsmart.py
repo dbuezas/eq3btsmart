@@ -733,6 +733,16 @@ class Thermostat:
         async with self._exchange:
             await self._async_checked(cfg.set_pin(pin))
 
+    async def async_show_text(self, message: str, seconds: float | None, scroll: float = 1.0):
+        """Answered 01 0F once stored. Stored is not shown: a boost or a fault keeps the screen."""
+        command = cfg.show_text(message, seconds, scroll)
+        async with self._exchange:
+            await self._async_checked(command)
+
+    async def async_clear_text(self):
+        async with self._exchange:
+            await self._async_checked(cfg.CLEAR_TEXT)
+
     async def async_unpair_all(self):
         async with self._exchange:
             await self._async_checked(cfg.UNPAIR_ALL)
