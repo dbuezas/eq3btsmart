@@ -331,7 +331,9 @@ class Thermostat:
         """Keep a day of the week from a `21` answer or a `10` write to one day."""
         name = {v: k for k, v in week_codec.DAYS.items()}[data[1]]
         self.known_week[name] = week_codec.decode_day(data)
-        self.known_week_at = datetime.now(timezone.utc).isoformat()
+        self._week_changed()
+
+    def _week_changed(self) -> None:
         for callback in list(self._week_callbacks):
             callback()
 
@@ -757,6 +759,10 @@ class Thermostat:
                 bytes([week_codec.SCHEDULE_READ, day]), lambda d, day=day: week_codec.is_day_reply(d, day)
             )
             week[name] = week_codec.decode_day(reply)
+        # The time of the week as a whole: only a read of all seven days sets it, so a week that is
+        # partly older (a single day written, a read cut short) never looks freshly read.
+        self.known_week_at = datetime.now(timezone.utc).isoformat()
+        self._week_changed()
         return week
 
     async def async_write_week(self, week: dict[str, list[dict]]) -> dict[str, list[dict]]:

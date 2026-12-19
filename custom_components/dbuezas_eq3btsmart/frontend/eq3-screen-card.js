@@ -197,7 +197,11 @@ class Eq3ScreenCard extends HTMLElement {
     // Watching connects to the thermostat over Bluetooth, so it starts only when asked: opening the
     // page has no effect on the thermostat. It ends when the card leaves the page.
     this._watch = false;
-    this._onVisibility = () => this._reconcile();
+    // A hidden tab ends the watch: coming back must not reconnect, or wake a pause, by itself.
+    this._onVisibility = () => {
+      if (document.visibilityState !== "visible" && this._watch) { this._watch = false; this._state = null; this._draw(); }
+      this._reconcile();
+    };
   }
 
   static getConfigForm() {

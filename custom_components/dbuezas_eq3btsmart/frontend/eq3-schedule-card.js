@@ -94,6 +94,19 @@ class Eq3ScheduleCard extends HTMLElement {
     if (first) { this._renderAll(); this._load(); }
   }
 
+  // The week may have changed elsewhere (the set_schedule action, the Fetch Schedule button, another
+  // browser) while the card was out of sight: when it shows again, it asks Home Assistant again.
+  // That costs no Bluetooth.
+  connectedCallback() {
+    this._onVisibility = this._onVisibility || (() => document.visibilityState === "visible" && this._load(true));
+    document.addEventListener("visibilitychange", this._onVisibility);
+    this._load(true);
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener("visibilitychange", this._onVisibility);
+  }
+
   getCardSize() { return 6; }
   getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" }; }
 
@@ -103,21 +116,27 @@ class Eq3ScheduleCard extends HTMLElement {
     return this._hass.callWS({ type: `${DOMAIN}/schedule/${command}`, entity_id: this._config.entity, ...data });
   }
 
-  _load() {
+  _load(merge = false) {
     if (!this._hass || !this._config || this._busy) return;
-    if (this._loaded === this._config.entity) return;
+    if (this._loaded === this._config.entity && !merge) return;
     this._loaded = this._config.entity;
-    this._run("Loading…", () => this._ws("get"), (r) => this._show(r));
+    this._run("Loading…", () => this._ws("get"), (r) => this._show(r, merge));
   }
 
   _refresh() {
     this._run("Reading the seven days from the thermostat…", () => this._ws("refresh"), (r) => this._show(r));
   }
 
-  _show({ week, read_at }) {
+  /** merge: keep the days edited here and not saved; every other day follows the thermostat's. */
+  _show({ week, read_at }, merge = false) {
+    const edited = (d) => JSON.stringify(this._week[d]) !== JSON.stringify(this._saved[d]);
+    if (merge && week && this._week && this._saved) {
+      for (const d of DAYS) if (!edited(d)) this._week[d] = clone(week[d]);
+    } else {
+      this._week = week && clone(week);
+    }
     this._readAt = read_at;
     this._saved = week;
-    this._week = week && clone(week);
     if (!this._day) this._day = DAYS[(new Date().getDay() + 6) % 7];
   }
 

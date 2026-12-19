@@ -1278,3 +1278,30 @@ async def test_the_card_shows_changes_made_by_the_action_and_the_fetch_button(ha
     )
     week = (await schedule(hass, hass_ws_client, "get"))["result"]["week"]
     assert week["tue"] == [{"temp": 19.0, "until": "24:00"}] and week["mon"] == DAY
+
+
+async def test_watching_again_starts_as_not_answered_yet(hass, valve, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(f"{SCREEN}.RENEW", 0.05)
+    await setup_trv(hass)
+    client, _ = await watch(hass, hass_ws_client)
+    while not (await next_state(client))["live"]:
+        pass
+    await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": 1})
+    await asyncio.sleep(0.3)  # the run ends, having been answered
+    valve.reachable = False
+    client, _ = await watch(hass, hass_ws_client)
+    states = [await next_state(client) for _ in range(2)]
+    assert states[0]["live"] is None  # not "connected" from the run before
+    assert all(s["live"] is not True for s in states)
+
+
+async def test_a_partial_read_keeps_the_time_of_the_last_full_read(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    await schedule(hass, hass_ws_client, "refresh")
+    first = (await schedule(hass, hass_ws_client, "get"))["result"]["read_at"]
+    await hass.services.async_call(
+        DOMAIN, "set_schedule", {"entity_id": "button.trv_fetch_schedule", "days": ["tue"], "target_temp_0": 19},
+        blocking=True,
+    )
+    result = (await schedule(hass, hass_ws_client, "get"))["result"]
+    assert result["read_at"] == first and result["week"]["tue"] == [{"temp": 19.0, "until": "24:00"}]
