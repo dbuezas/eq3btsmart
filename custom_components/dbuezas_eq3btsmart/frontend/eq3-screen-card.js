@@ -166,7 +166,7 @@ const STYLE = `
     border: 1px solid var(--divider-color); background: var(--card-background-color);
     color: var(--primary-text-color); font: inherit; font-weight: 600; cursor: pointer;
     touch-action: none; user-select: none; -webkit-user-select: none; }
-  button.turn { color: var(--info-color, #039be5); }
+  button.turn { color: var(--info-color, #039be5); font-size: 1.7em; font-weight: 400; }
   button .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--primary-color); opacity: .25; }
   button.holding .fill { width: 100%; transition: width ${LONG_MS}ms linear; }
   button span { position: relative; }

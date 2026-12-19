@@ -5,7 +5,6 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.const import UnitOfElectricPotential
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -148,23 +147,6 @@ class FirmwareVersionSensor(Base):
         super().__init__(_thermostat)
         self._attr_name = "Firmware Version"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self._sync_device_version()  # the first scan may have asked before this was added
-
-    def _on_updated(self) -> None:
-        self._sync_device_version()
-        super()._on_updated()
-
-    def _sync_device_version(self) -> None:
-        # The climate entity's scan asks for the version; the device page shows it too.
-        version = self._thermostat.firmware_version
-        entry = self.registry_entry
-        if version and entry and entry.device_id:
-            device = dr.async_get(self.hass).async_get(entry.device_id)
-            if device and device.sw_version != version:
-                dr.async_get(self.hass).async_update_device(entry.device_id, sw_version=version)
 
     @property
     def state(self):
