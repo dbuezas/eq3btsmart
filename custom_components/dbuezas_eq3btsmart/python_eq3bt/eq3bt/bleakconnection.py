@@ -18,6 +18,9 @@ from . import BackendException
 from typing import cast
 
 from bleak.backends.device import BLEDevice
+from cryptography.exceptions import InvalidTag
+
+from . import sealed
 
 REQUEST_TIMEOUT = 5
 CONNECT_ATTEMPTS = 2
@@ -34,6 +37,12 @@ STALE_LAYOUT_ERRORS = ("Invalid handle", "Illegal parameter", "ATT error: 0x01")
 # Handles in linux and BTProxy are off by 1. Using UUIDs instead for consistency
 PROP_WRITE_UUID = "3fa4585a-ce4a-3bad-db4b-b8df8179ea09"
 PROP_NTFY_UUID = "d0e8434d-cd29-0996-af41-6c90f4e0eb2a"
+
+
+
+class EncryptionKeyRefused(Exception):
+    """The thermostat refused a write on the encrypted channel: it holds another key, or none."""
+
 
 # bleak backends are very loud on debug, this reduces the log spam when using --debug
 # logging.getLogger("bleak.backends").setLevel(logging.WARNING)
@@ -67,6 +76,14 @@ class BleakConnection:
         self._connection_callbacks = []
         self._round_robin = 0
         self._idle_handle = None  # TEST HA205: pending idle disconnect
+        # The encrypted channel, per link: the client it was opened on, its session nonce, the
+        # command counter, and the reply being reassembled.
+        self._sealed_conn: BleakClient | None = None
+        self._session: bytes | None = None
+        self._seq = 0
+        self._reassembler = sealed.Reassembler()
+        self._nonce_waiter: asyncio.Future | None = None
+        self._sealed_key: bytes | None = None
 
     def register_connection_callback(self, callback):
         self._connection_callbacks.append(callback)
@@ -118,6 +135,7 @@ class BleakConnection:
         """
         conn, self._conn = self._conn, None
         self._notify_conn = None
+        self._sealed_conn = None
         if conn is not None and conn.is_connected:
             try:
                 await conn.disconnect()
@@ -222,6 +240,77 @@ class BleakConnection:
                 handle.uuid,
             )
 
+    def _encryption_key(self) -> bytes | None:
+        """The BTHome integration's key for this thermostat: the one key, read where it is kept.
+
+        With the 2.0x firmware one key encrypts the broadcast and opens the encrypted channel, so
+        whoever set it on the thermostat has also given it to BTHome to read the broadcast.
+        """
+        entry = self._hass.config_entries.async_entry_for_domain_unique_id("bthome", self._mac.upper())
+        key = entry.data.get("bindkey") if entry else None
+        return bytes.fromhex(key) if key else None
+
+    async def on_sealed_notification(self, handle: BleakGATTCharacteristic, data: bytearray):
+        """Replies on the encrypted channel. The radio's own messages there arrive in the clear."""
+        raw = bytes(data)
+        if self._nonce_waiter is not None and not self._nonce_waiter.done():
+            self._nonce_waiter.set_result(raw)  # the answer to 56: this connection's nonce
+            return
+        if self._session is None or self._sealed_key is None or not sealed.is_sealed(raw):
+            _LOGGER.debug("[%s] encrypted channel, not a sealed reply: %s", self._name, raw.hex())
+            return
+        try:
+            plain, counter, more = sealed.open_reply(self._sealed_key, self._session, raw)
+        except InvalidTag:
+            self._reassembler.reset()
+            _LOGGER.warning("[%s] a reply on the encrypted channel did not open", self._name)
+            return
+        whole = self._reassembler.push(plain, counter, more)
+        if whole is not None:
+            self._notify_event.set()
+            self._callback(bytearray(whole))
+
+    async def _async_open_sealed(self, conn) -> None:
+        """Once per link: listen on the encrypted channel and ask for its session nonce."""
+        if conn.services.get_characteristic(sealed.ENC_WRITE_UUID) is None:
+            raise EncryptionKeyRefused(
+                "BTHome has an encryption key for this thermostat, but it has no encrypted channel "
+                "(its radio is not on the 2.0x firmware)"
+            )
+        await conn.start_notify(sealed.ENC_NOTIFY_UUID, self.on_sealed_notification)
+        self._nonce_waiter = self._hass.loop.create_future()
+        try:
+            await self._async_sealed_write(conn, sealed.NONCE_REQUEST)
+            nonce = await asyncio.wait_for(self._nonce_waiter, REQUEST_TIMEOUT)
+        finally:
+            self._nonce_waiter = None
+        if len(nonce) != sealed.NONCE_LEN:
+            raise BackendException(f"unexpected answer to the nonce request: {nonce.hex()}")
+        self._session, self._seq = nonce, 0
+        self._reassembler.reset()
+        self._sealed_conn = conn
+
+    async def _async_sealed_write(self, conn, frame: bytes) -> None:
+        try:
+            await conn.write_gatt_char(sealed.ENC_WRITE_UUID, frame, response=True)
+        except Exception as ex:
+            # A wrong key, or none on the thermostat, makes the radio refuse the write itself, and
+            # bleak reports it as an invalid handle (PROTOCOL.md, section 6).
+            if any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
+                raise EncryptionKeyRefused(
+                    "the thermostat refused the encryption key from the BTHome integration: "
+                    "it holds another key, or none"
+                ) from ex
+            raise
+
+    async def _async_send_sealed(self, conn, key: bytes, value: bytes) -> None:
+        if self._sealed_conn is not conn or self._sealed_key != key:
+            self._sealed_key = key
+            await self._async_open_sealed(conn)
+        self._seq = (self._seq + 1) & 0xFFFF
+        for frame in sealed.seal(key, self._session, self._seq, bytes(value)):
+            await self._async_sealed_write(conn, frame)
+
     async def async_make_request(self, value):
         """Write a GATT Command with callback - not utf-8."""
         async with self._lock:  # only one concurrent request per thermostat
@@ -263,15 +352,20 @@ class BleakConnection:
             conn = await self.async_get_connection()
             self._notify_event.clear()
             if value != "ONLY CONNECT":
-                if getattr(self, "_notify_conn", None) is not conn:  # once per link
-                    await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
-                    self._notify_conn = conn
-                await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
+                # With a key the command goes over the encrypted channel, which needs no pairing
+                # (it works even when the thermostat demands a PIN); without one, as plain text.
+                if key := self._encryption_key():
+                    await self._async_send_sealed(conn, key, value)
+                else:
+                    if getattr(self, "_notify_conn", None) is not conn:  # once per link
+                        await conn.start_notify(PROP_NTFY_UUID, self.on_notification)
+                        self._notify_conn = conn
+                    await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
                 await asyncio.wait_for(self._notify_event.wait(), REQUEST_TIMEOUT)
         except Exception as ex:
             await self.throw_if_terminating()
-            # While the link is still up (see the method).
-            if any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
+            # While the link is still up (see the method). A refused key is not a stale layout.
+            if not isinstance(ex, EncryptionKeyRefused) and any(s in str(ex) for s in STALE_LAYOUT_ERRORS):
                 await self._async_clear_gatt_cache()
             # A failed request must not leave a half-working link that the next request would reuse.
             await self._async_drop_link()
