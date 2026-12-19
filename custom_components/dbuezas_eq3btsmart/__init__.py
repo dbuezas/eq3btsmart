@@ -8,7 +8,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .bthome import async_follow_bthome
+from .bthome import async_follow_bthome, async_give_key_to_bthome, encryption_key
 from .const import (
     CONF_ADAPTER,
     CONF_EXTERNAL_TEMP_SENSOR,
@@ -49,6 +49,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         name=entry.data["name"],
         adapter=entry.options.get(CONF_ADAPTER, DEFAULT_ADAPTER),
         hass=hass,
+        encryption_key=lambda: encryption_key(hass, entry),
     )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = thermostat
 
@@ -58,6 +59,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # It's done by calling the `async_setup_entry` function in each platform module.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_follow_bthome(hass, entry, thermostat)
+    async_give_key_to_bthome(hass, entry)
 
     return True
 

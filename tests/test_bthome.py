@@ -581,3 +581,79 @@ async def test_turn_off_and_on(hass, valve):
     await call(hass, "turn_on")
     assert [c[0] for c in valve.commands[commands:]] == [0x40]  # mode auto
     assert valve.commands[-1] == bytes([0x40, 0x00])
+
+
+# ---- the encryption key ---------------------------------------------------------------------------
+
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM  # noqa: E402
+
+from custom_components.dbuezas_eq3btsmart.bthome import encryption_key  # noqa: E402
+
+KEY = "101112131415161718191a1b1c1d1e1f"
+
+
+def sealed_broadcast(key, *payloads, counter=1):
+    """The 2.0x firmware's encrypted broadcast: 41 | ciphertext | counter (4 LE) | MIC (4)."""
+    plain = b"".join(p[1:] for p in payloads)  # without each payload's device-info byte
+    ctr = counter.to_bytes(4, "little")
+    nonce = bytes.fromhex(MAC.replace(":", "")) + b"\xd2\xfc\x41" + ctr
+    sealed = AESCCM(bytes.fromhex(key), tag_length=4).encrypt(nonce, plain, None)
+    return b"\x41" + sealed[:-4] + ctr + sealed[-4:]
+
+
+def bthome_flows(hass):
+    return hass.config_entries.flow.async_progress_by_handler("bthome")
+
+
+async def change_options(hass, entry, **options):
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    return await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"conf_adapter": "AUTO", "conf_debug_mode": False, **options}
+    )
+
+
+async def test_the_key_in_the_options_is_cleaned_and_checked(hass, valve):
+    entry = await setup_trv(hass, bthome=False)
+    result = await change_options(hass, entry, conf_encryption_key="1011 1213 1415 1617 18191A1B1C1D1E1F")
+    assert entry.options["conf_encryption_key"] == KEY
+    result = await change_options(hass, entry, conf_encryption_key="1234")
+    assert result["errors"] == {"conf_encryption_key": "invalid_encryption_key"}
+    await change_options(hass, entry, conf_encryption_key="")
+    assert "conf_encryption_key" not in entry.options
+
+
+async def test_the_key_comes_from_the_options_else_from_bthome(hass, valve):
+    await setup(hass, "bthome", data={"bindkey": "ff" * 16})
+    entry = await setup_trv(hass, bthome=False)
+    assert encryption_key(hass, entry) == (bytes.fromhex("ff" * 16), False)
+    await change_options(hass, entry, conf_encryption_key=KEY)
+    assert encryption_key(hass, entry) == (bytes.fromhex(KEY), True)
+
+
+async def test_bthome_gets_the_key_when_it_finds_the_thermostat(hass, valve):
+    entry = await setup_trv(hass, bthome=False, conf_encryption_key=KEY)
+    await broadcast(hass, sealed_broadcast(KEY, numbers(11, 20, 50)))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    bthome = hass.config_entries.async_entry_for_domain_unique_id("bthome", MAC)
+    assert bthome is not None and bthome.data == {"bindkey": KEY}
+    assert bthome_flows(hass) == []
+    assert entry.options["conf_encryption_key"] == KEY
+
+
+async def test_bthome_gets_the_key_when_its_own_stops_working(hass, valve):
+    bthome = await setup(hass, "bthome", data={"bindkey": "ff" * 16})
+    await setup_trv(hass, bthome=False, conf_encryption_key=KEY)
+    await broadcast(hass, sealed_broadcast(KEY, numbers(11, 20, 50)))  # BTHome starts a reauth
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert bthome.data == {"bindkey": KEY}
+    assert bthome_flows(hass) == []
+
+
+async def test_a_key_bthome_cannot_use_is_reported_once(hass, valve, caplog):
+    await setup_trv(hass, bthome=False, conf_encryption_key="ff" * 16)
+    await broadcast(hass, sealed_broadcast(KEY, numbers(11, 20, 50)))
+    await broadcast(hass, sealed_broadcast(KEY, numbers(11, 20, 50), counter=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.config_entries.async_entry_for_domain_unique_id("bthome", MAC) is None
+    assert [f["step_id"] for f in bthome_flows(hass)] == ["get_encryption_key"]  # left to a person
+    assert caplog.text.count("not the key the thermostat has") == 1

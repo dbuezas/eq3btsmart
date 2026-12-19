@@ -37,6 +37,7 @@ class Preset(str, Enum):
 CONF_ADAPTER = "conf_adapter"
 CONF_EXTERNAL_TEMP_SENSOR = "conf_external_temp_sensor"
 CONF_DEBUG_MODE = "conf_debug_mode"
+CONF_ENCRYPTION_KEY = "conf_encryption_key"
 
 # The state comes from the BTHome broadcast; a read is a fallback, and each costs battery.
 SCAN_INTERVAL = timedelta(days=1)
