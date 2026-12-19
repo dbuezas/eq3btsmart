@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
 from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import BleakConnection
 import pytest
+import voluptuous as vol
 from bleak.backends.device import BLEDevice
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
 from homeassistant.components.bluetooth.api import _get_manager
@@ -108,6 +109,8 @@ class Valve:
             return tagged(*self.screen)
         if value[0] == 0x19:
             return tagged(value[1])
+        if value[0] == 0x0F:
+            return tagged(0)
         setters = {0x0E: (5, 2), 0x15: (7, 2), 0x1A: (9, 1), 0xE0: (10, 1), 0x17: (11, 2)}
         if value[0] in setters and value[0] in self.refuse:
             return tagged(*[0xFF] * setters[value[0]][1])
@@ -1350,4 +1353,24 @@ async def test_presets_are_shared_and_never_use_bluetooth(hass, valve, hass_ws_c
     assert not bad["success"] and "mon:" in bad["error"]["message"]
     result = await presets(hass, hass_ws_client, "preset_delete", name="away")
     assert result["result"]["presets"] == [{"name": "Winter", "week": flat}]
+    assert len(valve.commands) == sent
+
+
+async def test_text_on_the_screen(hass, valve):
+    await setup_trv(hass)
+    device = next(iter(dr.async_entries_for_config_entry(dr.async_get(hass), next(iter(hass.data[DOMAIN])))))
+    show = lambda **data: hass.services.async_call(  # noqa: E731
+        DOMAIN, "show_text", {"device_id": device.id, **data}, blocking=True
+    )
+    await show(message="Hi")  # right-aligned, 10 s
+    assert valve.commands[-1] == bytes([0x0F, 255, 255, 17, 18] + [255] * 5 + [20, 0, 0, 0, 0, 0])
+    await show(message="Hello 20", until_cleared=True, scroll_speed=2)  # scrolls, from the first letter
+    assert valve.commands[-1] == bytes([0x0F, 17, 14, 21, 21, 24, 255, 2, 0, 255, 0xFF, 0xC0, 0, 0, 0, 0])
+    await hass.services.async_call(DOMAIN, "clear_text", {"device_id": device.id}, blocking=True)
+    assert valve.commands[-1] == bytes([0x0F] + [255] * 9 + [0] * 6)
+    sent = len(valve.commands)
+    with pytest.raises(ServiceValidationError, match="cannot draw '!'"):
+        await show(message="Hi!")
+    with pytest.raises(vol.Invalid):
+        await show(message="0123456789")
     assert len(valve.commands) == sent

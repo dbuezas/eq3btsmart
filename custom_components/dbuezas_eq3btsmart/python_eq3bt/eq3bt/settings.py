@@ -210,3 +210,56 @@ def screen(mode: int) -> bytes:
 
 def press(what: int, hold: int = 0) -> bytes:
     return bytes([PRESS, what, hold])
+
+
+# ---- text on the screen: cmd 0x0F (PROTOCOL.md 5.5) -------------------------------------------------
+TEXT = 0x0F
+TEXT_CELLS = 4  # shown at once; a longer message scrolls
+TEXT_FIELD = 9  # characters a message can have
+TEXT_BLANK = 255
+TEXT_HOLD_FOREVER = 0xFF  # half-seconds otherwise; 0 cancels now
+TEXT_MAX_SECONDS = 127
+# Seconds per scroll step -> bits 15:14 of the icon mask.
+TEXT_SCROLL = {1.0: 0b00, 0.5: 0b01, 1.5: 0b10, 2.0: 0b11}
+# Character -> glyph, and letters drawn with the other case's shape. A copy of GLYPHS and ALIASES in
+# the 2.0x firmware's webapp/src/device/lcd_tables.ts, which is generated out of the firmware image.
+GLYPHS = {
+    "0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "A": 10, "b": 11,
+    "C": 12, "d": 13, "E": 14, "F": 15, "G": 16, "H": 17, "I": 18, "J": 19, "K": 20, "L": 21, "m": 22,
+    "n": 23, "O": 24, "P": 25, "q": 26, "r": 27, "S": 28, "t": 29, "U": 30, "u": 31, "y": 34, "Z": 35,
+    "W": 32, " ": 255, "-": 36, "_": 255,
+}  # fmt: skip
+ALIASES = {
+    "a": "A", "B": "b", "c": "C", "D": "d", "e": "E", "f": "F", "g": "G", "h": "H", "i": "I", "j": "J",
+    "k": "K", "l": "L", "M": "m", "N": "n", "o": "O", "p": "P", "Q": "q", "R": "r", "s": "S", "T": "t",
+    "V": "U", "v": "u", "Y": "y", "w": "W", "X": "H", "x": "H", "z": "Z",
+}  # fmt: skip
+
+
+def show_text(message: str, seconds: float | None, scroll: float = 1.0) -> bytes:
+    """Paint a message: up to 9 characters, for `seconds` (None: until cleared).
+
+    Up to four characters are right-aligned; longer ones scroll, from the first letter. Characters
+    the seven segments cannot draw are refused, not swapped for another letter.
+    """
+    if len(message) > TEXT_FIELD:
+        raise ValueError(f"the screen takes up to {TEXT_FIELD} characters")
+    bad = sorted({c for c in message if c not in GLYPHS and c not in ALIASES})
+    if bad:
+        raise ValueError(f"the screen cannot draw {' '.join(repr(c) for c in bad)}")
+    glyphs = [GLYPHS[c if c in GLYPHS else ALIASES[c]] for c in message]
+    if len(glyphs) <= TEXT_CELLS:
+        glyphs = [TEXT_BLANK] * (TEXT_CELLS - len(glyphs)) + glyphs
+    glyphs += [TEXT_BLANK] * (TEXT_FIELD - len(glyphs))
+    if seconds is None:
+        hold = TEXT_HOLD_FOREVER
+    elif 0.5 <= seconds <= TEXT_MAX_SECONDS:
+        hold = round(seconds * 2)
+    else:
+        raise ValueError(f"a message is shown for 0.5 to {TEXT_MAX_SECONDS} seconds")
+    # All 15 argument bytes go every time: the relay buffer keeps what the last command left there.
+    # The icon and bar masks are 0, so the message owns the whole panel.
+    return bytes([TEXT, *glyphs, hold, TEXT_SCROLL[scroll] << 6, 0, 0, 0, 0])
+
+
+CLEAR_TEXT = bytes([TEXT, *[TEXT_BLANK] * TEXT_FIELD, 0, 0, 0, 0, 0, 0])  # a hold of 0 cancels now

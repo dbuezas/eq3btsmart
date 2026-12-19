@@ -182,6 +182,19 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   firmware do not get them. Two actions: `dbuezas_eq3btsmart.set_pairing_pin` and
   `dbuezas_eq3btsmart.unpair_all`. The pairing PIN can be turned on only with an encryption key in
   the options: without one, the PIN would lock this integration out.
+- Text on the thermostat's screen (2.0x firmware): the action `dbuezas_eq3btsmart.show_text` writes
+  up to 9 characters for a number of seconds, or until `dbuezas_eq3btsmart.clear_text`. Up to 4
+  characters stay still; longer ones scroll. Seven segments cannot draw every letter: some are
+  drawn with a near shape (M as m, X as H, V as U), and the action refuses those it cannot draw.
+
+  ```yaml
+  action: dbuezas_eq3btsmart.show_text
+  target:
+    device_id: <the thermostat's device>
+  data:
+    message: Hello
+    duration: 10
+  ```
 - The link closes 5 s after the last request, so a burst of changes shares one connection.
 - Removed options: scan interval, what to show as current and target temperature, keep the
   connection open. Removed entity: Retries. They are dropped from existing entries.

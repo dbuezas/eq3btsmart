@@ -10,6 +10,8 @@ from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
 
 SET_PAIRING_PIN = "set_pairing_pin"
 UNPAIR_ALL = "unpair_all"
+SHOW_TEXT = "show_text"
+CLEAR_TEXT = "clear_text"
 
 TARGET = {vol.Required(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
 
@@ -49,6 +51,39 @@ def async_register_services(hass: HomeAssistant) -> None:
             except ValueError as err:
                 raise HomeAssistantError(f"{thermostat.name}: {err}") from err
 
+    async def show_text(call: ServiceCall) -> None:
+        seconds = None if call.data["until_cleared"] else call.data["duration"]
+        for thermostat in _thermostats(hass, call):
+            try:
+                await thermostat.async_show_text(call.data["message"], seconds, call.data["scroll_speed"])
+            except ValueError as err:
+                raise ServiceValidationError(f"{thermostat.name}: {err}") from err
+
+    async def clear_text(call: ServiceCall) -> None:
+        for thermostat in _thermostats(hass, call):
+            try:
+                await thermostat.async_clear_text()
+            except ValueError as err:
+                raise HomeAssistantError(f"{thermostat.name}: {err}") from err
+
+    hass.services.async_register(
+        DOMAIN,
+        SHOW_TEXT,
+        show_text,
+        schema=vol.Schema(
+            {
+                **TARGET,
+                vol.Required("message"): vol.All(cv.string, vol.Length(max=9)),
+                vol.Optional("duration", default=10): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=127)),
+                vol.Optional("until_cleared", default=False): cv.boolean,
+                vol.Optional("scroll_speed", default=1.0): vol.All(vol.Coerce(float), vol.In([0.5, 1.0, 1.5, 2.0])),
+            },
+            extra=vol.ALLOW_EXTRA,
+        ),
+    )
+    hass.services.async_register(
+        DOMAIN, CLEAR_TEXT, clear_text, schema=vol.Schema(TARGET, extra=vol.ALLOW_EXTRA)
+    )
     hass.services.async_register(
         DOMAIN,
         SET_PAIRING_PIN,
