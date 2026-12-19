@@ -32,8 +32,8 @@ screen on a dashboard, its settings, its buttons as events, and text on its scre
 | [Screen card](#the-screen-card): the screen, live, with its buttons | | ✓ |
 | [Settings on the device page](#settings-and-events) | | ✓ |
 | [Buttons and wheel as events](#settings-and-events), for automations | | ✓ |
-| [Text on the screen](#actions) | | ✓ (needs the 2.0x radio too) |
-| Encrypted commands with no pairing PIN | | ✓ |
+| [Text on the screen](#actions) | | ✓ |
+| [Encrypted commands with no pairing PIN](#the-encryption-key) | | ✓ |
 
 ## Installation
 
@@ -57,11 +57,27 @@ The options of each thermostat (`Configure`):
 
 - **Bluetooth adapter:** a specific adapter or proxy, or only local ones.
 - **External temperature sensor:** shown as the current temperature instead of the thermostat's own.
-- **Encryption key** (2.0x firmware): the key set in the firmware's web app. Commands then go over
-  the firmware's encrypted channel, which needs no pairing PIN, and nobody in range can read or
-  change them. BTHome gets the same key: when BTHome asks for it, this integration answers for you.
+- **Encryption key** (2.0x firmware): see [below](#the-encryption-key).
 
 Pairing with eQ-3's firmware: see [python-eq3bt](https://github.com/rytilahti/python-eq3bt#pairing).
+
+### The encryption key
+
+With the 2.0x firmware, one key encrypts the thermostat's broadcast and its commands. Nobody in
+range can then read or change what it sends, and Home Assistant needs no pairing PIN.
+
+1. Open the [web app](https://dbuezas.github.io/eq3-custom-fw/), connect to the thermostat, and go
+   to `Install` > `Encryption key`. Press `Generate a random key` (or type your own: 32 hex
+   digits), set it, and copy it. The thermostat never tells the key back, so keep a copy.
+2. In Home Assistant, open the thermostat's `Configure` and paste the key in `Encryption key`.
+3. BTHome now asks for the key of this thermostat, because its broadcast is encrypted. This
+   integration answers for you: there is nothing to type there.
+4. Optional, so that nobody else can connect: set a PIN with the `set_pairing_pin` action, then
+   turn on `Ask for a pairing PIN` on the device page. Home Assistant keeps working, with the key.
+   Without the PIN, anyone in range can still replace the key with their own.
+
+Spaces and capitals in the key are fine. If the key in the options is not the one on the
+thermostat, the commands fail and the log says so.
 
 ## The cards
 
@@ -123,7 +139,7 @@ Aim them at a thermostat's device (or an area), not at an entity.
 |---|---|
 | `dbuezas_eq3btsmart.set_schedule` | Writes the schedule of one or more days. |
 | `dbuezas_eq3btsmart.set_away_until` | Away (vacation) mode until a date and time, at a temperature. |
-| `dbuezas_eq3btsmart.show_text` | Up to 9 characters on the screen, for some seconds or until cleared (2.0x firmware and radio). |
+| `dbuezas_eq3btsmart.show_text` | Up to 9 characters on the screen, for some seconds or until cleared (2.0x firmware). |
 | `dbuezas_eq3btsmart.clear_text` | Puts the normal screen back. |
 | `dbuezas_eq3btsmart.set_pairing_pin` | Sets the six-digit PIN a phone must enter to pair (2.0x firmware). The "Ask for a pairing PIN" switch turns it on, and needs the encryption key in the options. |
 | `dbuezas_eq3btsmart.unpair_all` | Forgets every paired phone (2.0x firmware). |

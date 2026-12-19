@@ -287,7 +287,7 @@ class BleakConnection:
         """Once per link: listen on the encrypted channel and ask for its session nonce."""
         if conn.services.get_characteristic(sealed.ENC_WRITE_UUID) is None:
             raise NoEncryptedChannel(
-                "the thermostat has no encrypted channel: its radio is not on the 2.0x firmware, "
+                "the thermostat has no encrypted channel: it is not on the 2.0x firmware, "
                 "or the saved GATT layout is stale"
             )
         await conn.start_notify(sealed.ENC_NOTIFY_UUID, self.on_sealed_notification)
