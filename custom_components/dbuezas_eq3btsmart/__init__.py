@@ -14,6 +14,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .bthome import async_follow_bthome, async_give_key_to_bthome, encryption_key
+from .schedule_api import async_register_schedule_api
 from .screen import async_register_screen_api, async_setup_screen
 from .services import async_register_services
 from .const import (
@@ -46,24 +47,28 @@ REMOVED_OPTIONS = (
 )
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-CARD_URL = f"/{DOMAIN}/eq3-screen-card.js"
+CARDS = ("eq3-screen-card.js", "eq3-schedule-card.js")
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Once per Home Assistant: the screen's websocket API, and the screen card for dashboards."""
     async_register_screen_api(hass)
-    # The card is served and loaded with every dashboard, so it needs no install of its own. The
-    # version in its URL makes browsers fetch it again after an update.
+    async_register_schedule_api(hass)
+    # The cards are served and loaded with every dashboard, so they need no install of their own.
+    # The version in their URL makes browsers fetch them again after an update.
     if "http" in hass.config.components:
         from homeassistant.components.http import StaticPathConfig
 
-        path = Path(__file__).parent / "frontend" / "eq3-screen-card.js"
-        await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(path), False)])
+        folder = Path(__file__).parent / "frontend"
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(f"/{DOMAIN}/{card}", str(folder / card), False) for card in CARDS]
+        )
         if "frontend" in hass.config.components:
             from homeassistant.components.frontend import add_extra_js_url
 
             version = (await async_get_integration(hass, DOMAIN)).version
-            add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+            for card in CARDS:
+                add_extra_js_url(hass, f"/{DOMAIN}/{card}?v={version}")
     return True
 
 

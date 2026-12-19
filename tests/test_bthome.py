@@ -60,6 +60,9 @@ class Valve:
         self.radio = True  # False: the radio is still eQ-3's and drops 51 and 5B
         self.push_first = False
         self.screen = bytes(range(13))
+        # 17 °C until 06:00, 21 °C until 22:00, then 17 °C, every day (day 0 is Saturday).
+        self.days = {d: bytes([34, 36, 42, 132] + [34, 144] * 5) for d in range(7)}
+        self.schedule_writes = []
         self.screen_mode = None  # the last 23 xx
 
     async def request(self, connection, value):
@@ -89,10 +92,17 @@ class Valve:
         tagged = lambda *payload: bytes([1, value[0], *payload]).ljust(15, b"\0")  # noqa: E731
         if value[0] == 0x00:
             return bytes([1, self.version, 0, 0]) + b"1234567890" + b"\0"
-        if self.version < 200 and value[0] not in (0x03, 0x11, 0x13, 0x14, 0x20, 0x40, 0x41, 0x45, 0x80):
+        if self.version < 200 and value[0] not in (0x03, 0x10, 0x11, 0x13, 0x14, 0x20, 0x40, 0x41, 0x45, 0x80):
             raise TimeoutError  # eQ-3's firmware drops what it does not know
-        if value[0] >= 0x15 and value[0] not in (0x40, 0x41, 0x45, 0x80) and not self.radio:
+        if value[0] >= 0x15 and value[0] not in (0x20, 0x40, 0x41, 0x45, 0x80) and not self.radio:
             return None  # dropped by eQ-3's radio: only the status push comes
+        if value[0] == 0x20:  # a group byte reads one day and echoes the group (PROTOCOL.md 5.2)
+            return bytes([0x21, value[1]]) + self.days[{7: 0, 8: 2, 9: 2}.get(value[1], value[1])]
+        if value[0] == 0x10:
+            self.schedule_writes.append(value[1])
+            for d in {7: [0, 1], 8: [2, 3, 4, 5, 6], 9: range(7)}.get(value[1], [value[1]]):
+                self.days[d] = bytes(value[2:16])
+            return bytes([0x02, 0x02, value[1]])
         if value[0] == 0x23:
             self.screen_mode = value[1]
             return tagged(*self.screen)
@@ -1161,3 +1171,77 @@ async def test_the_card_is_unknown_to_the_screen_of_eq3_firmware(hass, valve):
     assert thermostat.firmware_version == "202"
     assert thermostat.screen == b"\x00\x00" + b"1" * 11
     assert updates == []
+
+
+# ---- the schedule card ----------------------------------------------------------------------------
+
+DAY = [{"temp": 17.0, "until": "06:00"}, {"temp": 21.0, "until": "22:00"}, {"temp": 17.0, "until": "24:00"}]
+
+
+async def schedule(hass, hass_ws_client, command, **data):
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/schedule/{command}", "entity_id": CLIMATE, **data})
+    return await client.receive_json()
+
+
+@pytest.mark.parametrize("version", [0xCA, 148])
+async def test_the_week_is_read_day_by_day(hass, valve, hass_ws_client, version):
+    valve.version = version  # eQ-3's firmware has the same schedule commands
+    valve.days[2] = bytes([40, 144] * 7)  # Monday: 20 °C all day
+    await setup_trv(hass, bthome=version == 0xCA)
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["success"], result
+    week = result["result"]["week"]
+    assert week["mon"] == [{"temp": 20.0, "until": "24:00"}]
+    assert week["sat"] == week["sun"] == week["fri"] == DAY
+    assert [c[1] for c in valve.commands if c[0] == 0x20] == [0, 1, 2, 3, 4, 5, 6]
+
+
+async def test_a_week_is_written_in_as_few_writes_as_it_allows(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    weekday = [{"temp": 18.5, "until": "07:30"}, {"temp": 16.0, "until": "24:00"}]
+    week = {d: weekday for d in ("mon", "tue", "wed", "thu", "fri")} | {"sat": DAY, "sun": DAY}
+    result = await schedule(hass, hass_ws_client, "set", week=week)
+    assert result["success"], result
+    assert valve.schedule_writes == [7, 8]  # the weekend, then the weekdays
+    assert valve.days[3] == bytes([37, 45, 32, 144] + [32, 144] * 5)  # the last period fills the slots
+    assert result["result"]["week"] == week  # read back from the thermostat
+    valve.schedule_writes.clear()
+    result = await schedule(hass, hass_ws_client, "set", week={d: DAY for d in week} | {"wed": weekday})
+    assert valve.schedule_writes == [7, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize(
+    "day, error",
+    [
+        ([{"temp": 17, "until": "06:00"}], "only it, runs until 24:00"),
+        ([{"temp": 17, "until": "06:05"}, {"temp": 17, "until": "24:00"}], "10-minute grid"),
+        ([{"temp": 17, "until": "08:00"}, {"temp": 17, "until": "07:00"}, {"temp": 17, "until": "24:00"}], "go up"),
+        ([{"temp": 17.3, "until": "24:00"}], "steps of 0.5"),
+        ([{"temp": 17, "until": "24:00"}] * 8, "1 to 7 periods"),
+    ],
+)
+async def test_a_week_the_thermostat_cannot_store_is_refused(hass, valve, hass_ws_client, day, error):
+    await setup_trv(hass)
+    result = await schedule(hass, hass_ws_client, "set", week={d: DAY for d in DAYS_} | {"tue": day})
+    assert not result["success"] and error in result["error"]["message"]
+    assert valve.schedule_writes == []
+
+
+DAYS_ = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+async def test_a_malformed_stored_day_is_read_settled(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    # Thursday: 20:00, then a time that goes back; Friday: six pairs and buffer junk (0xFF, past 24:00).
+    valve.days[5] = bytes([34, 120, 42, 114] + [34, 144] * 5)
+    valve.days[6] = bytes([34, 36, 42, 132] + [34, 144] * 4 + [0xFF, 0xFF])
+    valve.days[2] = bytes([34, 36, 42, 132, 34, 140, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
+    result = await schedule(hass, hass_ws_client, "get")
+    week = result["result"]["week"]
+    assert week["thu"] == [{"temp": 17.0, "until": "20:00"}, {"temp": 21.0, "until": "24:00"}]
+    assert week["fri"] == DAY
+    assert week["mon"][-1] == {"temp": 17.0, "until": "24:00"}
+    # ...so the week, as read, can be saved back.
+    result = await schedule(hass, hass_ws_client, "set", week=week)
+    assert result["success"], result

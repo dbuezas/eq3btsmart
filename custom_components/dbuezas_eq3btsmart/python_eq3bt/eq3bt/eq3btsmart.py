@@ -19,6 +19,7 @@ from construct import Byte
 
 from homeassistant.core import HomeAssistant
 from . import settings as cfg
+from . import week as week_codec
 from .settings import Access, Name, Settings
 from .structures import AwayDataAdapter, DeviceId, Schedule, Status
 
@@ -232,8 +233,13 @@ class Thermostat:
             _LOGGER.debug("[%s] Parsed status: %s", self.name, self._status)
 
         elif data[0] == PROP_SCHEDULE_RETURN:
-            parsed = self.parse_schedule(data)
-            self._schedule[parsed.day] = parsed
+            # For the Fetch Schedule button. A day can hold bytes this parser cannot take (a stray
+            # time past 24:00): that must not keep the answer from the one waiting for it.
+            try:
+                parsed = self.parse_schedule(data)
+                self._schedule[parsed.day] = parsed
+            except Exception as ex:  # noqa: BLE001
+                _LOGGER.debug("[%s] schedule answer not parsed: %s", self.name, ex)
 
         elif cfg.is_screen_reply(data):
             # Before the info reply, which also starts with 01 and is as long. Up to two a second
@@ -716,6 +722,29 @@ class Thermostat:
         """Press a button or turn the wheel, as a person would."""
         async with self._exchange:
             await self._async_ask(cfg.press(what, hold), lambda d: cfg.is_tagged(d, cfg.PRESS))
+
+    async def async_read_week(self) -> dict[str, list[dict]]:
+        """The seven days as the thermostat holds them: seven reads, as a group read answers one day."""
+        async with self._exchange:
+            return await self._async_read_week()
+
+    async def _async_read_week(self) -> dict[str, list[dict]]:
+        week = {}
+        for name, day in week_codec.DAYS.items():
+            reply = await self._async_ask(
+                bytes([week_codec.SCHEDULE_READ, day]), lambda d, day=day: week_codec.is_day_reply(d, day)
+            )
+            week[name] = week_codec.decode_day(reply)
+        return week
+
+    async def async_write_week(self, week: dict[str, list[dict]]) -> dict[str, list[dict]]:
+        """Store a whole week, in as few writes as it allows, and return what the thermostat holds then."""
+        for periods in week.values():
+            week_codec.validate_day(periods)
+        async with self._exchange:
+            for day, periods in week_codec.plan(week):
+                await self._async_ask(week_codec.encode_day(day, periods), week_codec.is_write_ack)
+            return await self._async_read_week()
 
     async def async_play_sound(self, sound: int):
         await self._conn.async_make_request(cfg.play_sound(sound))
