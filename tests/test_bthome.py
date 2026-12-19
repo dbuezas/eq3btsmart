@@ -1263,3 +1263,18 @@ async def test_opening_the_schedule_card_does_not_connect(hass, valve, hass_ws_c
     await schedule(hass, hass_ws_client, "set", week={d: flat for d in DAYS_})
     result = await schedule(hass, hass_ws_client, "get")
     assert result["result"]["week"]["sun"] == flat
+
+
+async def test_the_card_shows_changes_made_by_the_action_and_the_fetch_button(hass, valve, hass_ws_client):
+    # One week as last seen, whichever path read or wrote it.
+    await setup_trv(hass)
+    await hass.services.async_call("button", "press", {"entity_id": "button.trv_fetch_schedule"}, blocking=True)
+    assert (await schedule(hass, hass_ws_client, "get"))["result"]["week"]["mon"] == DAY
+    await hass.services.async_call(
+        DOMAIN,
+        "set_schedule",
+        {"entity_id": "button.trv_fetch_schedule", "days": ["tue"], "target_temp_0": 19},
+        blocking=True,
+    )
+    week = (await schedule(hass, hass_ws_client, "get"))["result"]["week"]
+    assert week["tue"] == [{"temp": 19.0, "until": "24:00"}] and week["mon"] == DAY

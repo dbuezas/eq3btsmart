@@ -57,7 +57,7 @@ class ScreenMirror:
     def state(self) -> dict:
         """What a card shows: the whole of it in every message, so a card keeps no other copy."""
         screen = self.thermostat.screen
-        return {"segments": screen.hex() if screen else None, "live": bool(self.live), "paused": self.paused}
+        return {"segments": screen.hex() if screen else None, "live": self.live, "paused": self.paused}
 
     @callback
     def watch(self, send: Callable[[dict], None]) -> Callable[[], None]:

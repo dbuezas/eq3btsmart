@@ -12,7 +12,7 @@ import codecs
 import logging
 import struct
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import IntEnum
 
 from construct import Byte
@@ -96,6 +96,11 @@ class Thermostat:
         self._presets = None
         self._device_data = None
         self._schedule = {}
+        # The week as last seen, from every schedule answer and every write, whichever path sent
+        # them (the card, the set_schedule action, the Fetch Schedule button): day name -> periods.
+        self.known_week: dict[str, list[dict]] = {}
+        self.known_week_at: str | None = None
+        self._week_callbacks = []
         self._broadcast = {}  # values that changed over BTHome after the last status
         # Only in the broadcast, never in a status:
         self.battery_voltage: float | None = None
@@ -233,6 +238,9 @@ class Thermostat:
             _LOGGER.debug("[%s] Parsed status: %s", self.name, self._status)
 
         elif data[0] == PROP_SCHEDULE_RETURN:
+            # A group read echoes the group byte (7-9), not the day it answered for: not learned.
+            if len(data) >= 16 and data[1] < 7:
+                self._learn_day(data)
             # For the Fetch Schedule button. A day can hold bytes this parser cannot take (a stray
             # time past 24:00): that must not keep the answer from the one waiting for it.
             try:
@@ -319,6 +327,18 @@ class Thermostat:
         """
         return self._schedule
 
+    def _learn_day(self, data: bytes) -> None:
+        """Keep a day of the week from a `21` answer or a `10` write to one day."""
+        name = {v: k for k, v in week_codec.DAYS.items()}[data[1]]
+        self.known_week[name] = week_codec.decode_day(data)
+        self.known_week_at = datetime.now(timezone.utc).isoformat()
+        for callback in list(self._week_callbacks):
+            callback()
+
+    def register_week_callback(self, callback):
+        self._week_callbacks.append(callback)
+        return lambda: self._week_callbacks.remove(callback)
+
     async def async_set_schedule(self, day, hours):
         _LOGGER.debug(
             "[%s] Setting schedule day=[%s], hours=[%s]", self.name, day, hours
@@ -333,6 +353,8 @@ class Thermostat:
             }
         )
         await self._conn.async_make_request(data)
+        if data[1] < 7:
+            self._learn_day(data)
 
         parsed = self.parse_schedule(data)
         self._schedule[parsed.day] = parsed

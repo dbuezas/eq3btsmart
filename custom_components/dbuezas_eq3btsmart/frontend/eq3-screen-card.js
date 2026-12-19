@@ -229,16 +229,22 @@ class Eq3ScreenCard extends HTMLElement {
   getGridOptions() { return { columns: 6, min_columns: 4, rows: "auto" }; }
 
   connectedCallback() {
+    clearTimeout(this._leaving);
     document.addEventListener("visibilitychange", this._onVisibility);
     this._reconcile();
   }
 
   disconnectedCallback() {
     document.removeEventListener("visibilitychange", this._onVisibility);
-    this._watch = false;
-    this._state = null;
-    this._reconcile();
-    this._draw();
+    this._reconcile(); // stops watching while off the page
+    // Home Assistant also takes a card off the page for a moment when it rearranges the columns:
+    // only a card still gone a second later was left, and must be connected again by hand.
+    this._leaving = setTimeout(() => {
+      if (this.isConnected) return;
+      this._watch = false;
+      this._state = null;
+      this._draw();
+    }, 1000);
   }
 
   // ---- the subscription: watch only while on the page and visible ----------------------------------
@@ -337,7 +343,8 @@ class Eq3ScreenCard extends HTMLElement {
       : state.paused ? "Paused to save the battery. Tap to watch again." : "";
     const [text, cls] = !this._watch ? ["Not connected", ""]
       : state.paused ? ["Paused", ""]
-      : state.live ? ["Connected", "live"]
+      : state.live === true ? ["Connected", "live"]
+      : state.live === false ? ["Not answering", "busy"]
       : ["Connecting…", "busy"];
     const status = this._root.querySelector(".status");
     status.textContent = text;

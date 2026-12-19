@@ -7,8 +7,6 @@ last read or wrote, kept on disk. Only `refresh` and `set` use Bluetooth, and on
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
@@ -33,20 +31,33 @@ def async_register_schedule_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set)
 
 
-async def _known(hass: HomeAssistant) -> tuple[Store, dict]:
-    """The weeks last seen, by thermostat MAC: {"week": ..., "read_at": ISO time}."""
-    if STORE not in hass.data:
-        store = Store(hass, 1, STORE)
-        hass.data[STORE] = (store, await store.async_load() or {})
-    return hass.data[STORE]
+async def async_load_known_weeks(hass: HomeAssistant) -> None:
+    """Once, before any entry: the weeks kept on disk, so a restart keeps what the card shows."""
+    store = Store(hass, 1, STORE)
+    hass.data[STORE] = (store, await store.async_load() or {})
 
 
-async def _remember(hass: HomeAssistant, thermostat, week: dict) -> dict:
-    store, known = await _known(hass)
-    seen = {"week": week, "read_at": datetime.now(timezone.utc).isoformat()}
-    known[thermostat.mac.upper()] = seen
-    await store.async_save(known)
-    return seen
+@callback
+def async_keep_known_week(hass: HomeAssistant, entry, thermostat) -> None:
+    """The thermostat's last known week is the one truth; the disk only keeps a copy of it."""
+    store, known = hass.data[STORE]
+    key = thermostat.mac.upper()
+    if not thermostat.known_week and key in known:
+        thermostat.known_week = dict(known[key]["week"])
+        thermostat.known_week_at = known[key]["read_at"]
+
+    @callback
+    def save() -> None:
+        known[key] = {"week": thermostat.known_week, "read_at": thermostat.known_week_at}
+        store.async_delay_save(lambda: known, 2)
+
+    entry.async_on_unload(thermostat.register_week_callback(save))
+
+
+def _seen(thermostat) -> dict:
+    """The week as last seen, or None until all seven days have been."""
+    week = thermostat.known_week
+    return {"week": dict(week) if len(week) == len(DAYS) else None, "read_at": thermostat.known_week_at}
 
 
 def _thermostat(hass: HomeAssistant, connection, msg):
@@ -65,8 +76,7 @@ async def ws_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     """The week last seen, without Bluetooth. {"week": null} when it was never read."""
     if not (thermostat := _thermostat(hass, connection, msg)):
         return
-    _, known = await _known(hass)
-    connection.send_result(msg["id"], known.get(thermostat.mac.upper(), {"week": None, "read_at": None}))
+    connection.send_result(msg["id"], _seen(thermostat))
 
 
 @websocket_api.websocket_command(
@@ -77,11 +87,11 @@ async def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     if not (thermostat := _thermostat(hass, connection, msg)):
         return
     try:
-        week = await thermostat.async_read_week()
+        await thermostat.async_read_week()
     except Exception as ex:  # noqa: BLE001
         connection.send_error(msg["id"], "not_answered", f"The thermostat did not answer: {ex}")
         return
-    connection.send_result(msg["id"], await _remember(hass, thermostat, week))
+    connection.send_result(msg["id"], _seen(thermostat))
 
 
 @websocket_api.websocket_command(
@@ -105,8 +115,8 @@ async def ws_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         connection.send_error(msg["id"], "invalid_format", str(err))
         return
     try:
-        week = await thermostat.async_write_week(msg["week"])
+        await thermostat.async_write_week(msg["week"])
     except Exception as ex:  # noqa: BLE001
         connection.send_error(msg["id"], "not_answered", f"The thermostat did not answer: {ex}")
         return
-    connection.send_result(msg["id"], await _remember(hass, thermostat, week))
+    connection.send_result(msg["id"], _seen(thermostat))
