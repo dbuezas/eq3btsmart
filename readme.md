@@ -129,7 +129,9 @@ Most notably, you can select a specific bluetooth adapter, or limit to local one
   it sends, and the thermostat can still demand a pairing PIN from everyone else. When BTHome asks
   for the key of this thermostat (when it finds it, or when its key stops working), this
   integration answers for you. A key entered only in BTHome is used too. With no key, commands go
-  as before. If the key is not the one on the thermostat, the commands fail and the log says so.
+  as before. If the key in the options is not the one on the thermostat, the commands fail and
+  the log says so. A key that only BTHome has and the thermostat refuses is skipped, with a
+  warning: commands then go without encryption, as before.
 - The link closes 5 s after the last request, so a burst of changes shares one connection.
 - Removed options: scan interval, what to show as current and target temperature, keep the
   connection open. Removed entity: Retries. They are dropped from existing entries.

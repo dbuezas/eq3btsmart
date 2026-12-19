@@ -625,9 +625,9 @@ async def test_the_key_in_the_options_is_cleaned_and_checked(hass, valve):
 async def test_the_key_comes_from_the_options_else_from_bthome(hass, valve):
     await setup(hass, "bthome", data={"bindkey": "ff" * 16})
     entry = await setup_trv(hass, bthome=False)
-    assert encryption_key(hass, entry) == bytes.fromhex("ff" * 16)
+    assert encryption_key(hass, entry) == (bytes.fromhex("ff" * 16), False)
     await change_options(hass, entry, conf_encryption_key=KEY)
-    assert encryption_key(hass, entry) == bytes.fromhex(KEY)
+    assert encryption_key(hass, entry) == (bytes.fromhex(KEY), True)
 
 
 async def test_bthome_gets_the_key_when_it_finds_the_thermostat(hass, valve):

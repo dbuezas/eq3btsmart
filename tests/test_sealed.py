@@ -55,7 +55,9 @@ from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection imp
     PROP_WRITE_UUID,
     BleakConnection,
     EncryptionKeyRefused,
+    NoEncryptedChannel,
 )
+from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.sealed import EncryptionKey  # noqa: E402
 
 MAC = "00:1A:22:AA:BB:CC"
 
@@ -68,6 +70,7 @@ class Radio:
         self.session = bytes(range(8))
         self.commands = []  # what reached the thermostat, opened
         self.plain_writes = []
+        self.before_nonce = []
         self.is_connected = True
         self.notify = None
         self.staged = bytearray(16)
@@ -92,6 +95,9 @@ class Radio:
             raise Exception("Invalid handle")  # what bleak reports for a refused write
         data = bytes(data)
         if data == sealed.NONCE_REQUEST:
+            # The radio's own messages arrive in the clear on the same channel, maybe first.
+            for message in self.before_nonce:
+                await self.notify(None, bytearray(message))
             return await self.notify(None, bytearray(self.session))
         if data[0] == 0x57:
             off, n = data[1], data[2]
@@ -114,9 +120,12 @@ class Radio:
             self.up += 1
 
 
-async def connect(hass, radio, key):
+async def connect(hass, radio, key, required=True):
     replies = []
-    conn = BleakConnection(MAC, "TRV", "AUTO", hass=hass, callback=replies.append, encryption_key=lambda: key)
+    conn = BleakConnection(
+        MAC, "TRV", "AUTO", hass=hass, callback=replies.append,
+        encryption_key=lambda: key and EncryptionKey(key, required),
+    )
 
     async def get_connection():
         conn._conn = radio
@@ -155,15 +164,60 @@ async def _plain_notify(radio, handler):
     radio.notify = handler
 
 
-@pytest.mark.parametrize("held", [None, bytes(range(16))], ids=["no key on the thermostat", "another key"])
-async def test_a_refused_key_says_so_and_keeps_the_gatt_cache(hass, held):
-    radio = Radio(held)
+async def test_a_wrong_key_says_so_and_keeps_the_gatt_cache(hass):
+    radio = Radio(bytes(range(16)))
     conn, replies, connected = await connect(hass, radio, KEY)
     with (
         connected,
         patch.object(conn, "_async_clear_gatt_cache") as clear_cache,
-        pytest.raises(EncryptionKeyRefused, match="refused the encryption key"),
+        pytest.raises(EncryptionKeyRefused, match="holds another key"),
     ):
         await conn.async_make_request(bytes([0x41, 0x2A]))
     conn.shutdown()
     clear_cache.assert_not_called()
+
+
+async def test_no_key_on_the_thermostat_may_be_a_stale_layout(hass):
+    radio = Radio(None)
+    conn, replies, connected = await connect(hass, radio, KEY)
+    with (
+        connected,
+        patch.object(conn, "_async_clear_gatt_cache") as clear_cache,
+        pytest.raises(NoEncryptedChannel, match="holds no encryption key"),
+    ):
+        await conn.async_make_request(bytes([0x41, 0x2A]))
+    conn.shutdown()
+    clear_cache.assert_called_once()
+
+
+@pytest.mark.parametrize("held", [None, bytes(range(16))], ids=["no key on the thermostat", "another key"])
+async def test_a_refused_key_from_bthome_falls_back_to_plain(hass, held, caplog):
+    radio = Radio(held)
+    conn, replies, connected = await connect(hass, radio, KEY, required=False)
+    real_start_notify = radio.start_notify
+
+    async def start_notify(uuid, handler):
+        if uuid != sealed.ENC_NOTIFY_UUID:
+            return  # the plain channel: this fake radio does not answer there
+        await real_start_notify(uuid, handler)
+
+    radio.start_notify = start_notify
+    with connected, patch("custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection.REQUEST_TIMEOUT", 0.05):
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                await conn.async_make_request(bytes([0x41, 0x2A]))
+            conn._conn = radio  # the same link again
+    conn.shutdown()
+    assert radio.plain_writes == [bytes([0x41, 0x2A])] * 2
+    assert caplog.text.count("sending commands without encryption") >= 1
+
+
+async def test_a_clear_message_before_the_nonce_is_not_the_nonce(hass):
+    radio = Radio(KEY)
+    radio.before_nonce = [b"\x01\x02", bytes([0x55]) + bytes(7)]
+    conn, replies, connected = await connect(hass, radio, KEY)
+    with connected:
+        await conn.async_make_request(bytes([0x41, 0x2A]))
+    conn.shutdown()
+    assert radio.commands == [bytes([0x41, 0x2A])]
+    assert replies == [bytearray(radio.reply)]

@@ -15,6 +15,8 @@ once per connection with `56`), the counter (2 bytes LE), the direction (0 down,
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 ENC_WRITE_UUID = "2e3fa1b0-5a55-4c0d-9e11-0b130a1c0001"
@@ -30,6 +32,13 @@ COMMAND_MAX = 16
 STAGE_MAX = 13  # a staging write is 57 | off | n and up to this many bytes
 DIR_DOWN = 0x00
 DIR_UP = 0x01
+
+
+class EncryptionKey(NamedTuple):
+    key: bytes
+    # True: entered in this integration, so a refused key fails the command. False: only BTHome has
+    # it, and a refused key falls back to the plain channel.
+    required: bool
 
 
 def _nonce(session: bytes, counter: int, direction: int) -> bytes:

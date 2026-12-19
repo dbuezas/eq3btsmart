@@ -12,6 +12,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import CONF_ENCRYPTION_KEY, DOMAIN
 from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
+from .python_eq3bt.eq3bt.sealed import EncryptionKey
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,13 +113,14 @@ KEY_STEP = "get_encryption_key"  # the step of BTHome's flow that asks for the k
 KEY_FIELD = "bindkey"
 
 
-def encryption_key(hass: HomeAssistant, entry: ConfigEntry) -> bytes | None:
+def encryption_key(hass: HomeAssistant, entry: ConfigEntry) -> EncryptionKey | None:
     """The key of this thermostat: the one in the options, else the one BTHome has."""
-    key = entry.options.get(CONF_ENCRYPTION_KEY)
-    if not key:
-        bthome = hass.config_entries.async_entry_for_domain_unique_id(BTHOME, entry.data["mac"].upper())
-        key = bthome.data.get(KEY_FIELD) if bthome else None
-    return bytes.fromhex(key) if key else None
+    if key := entry.options.get(CONF_ENCRYPTION_KEY):
+        return EncryptionKey(bytes.fromhex(key), required=True)
+    bthome = hass.config_entries.async_entry_for_domain_unique_id(BTHOME, entry.data["mac"].upper())
+    if key := bthome and bthome.data.get(KEY_FIELD):
+        return EncryptionKey(bytes.fromhex(key), required=False)
+    return None
 
 
 @callback
