@@ -86,14 +86,18 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
         self._attr_has_entity_name = True
         self._attr_name = None
         self._attr_supported_features = (
-            ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
+            ClimateEntityFeature.TARGET_TEMPERATURE
+            | ClimateEntityFeature.PRESET_MODE
+            | ClimateEntityFeature.TURN_ON
+            | ClimateEntityFeature.TURN_OFF  # Home Assistant's own turn_off sets HVACMode.OFF
         )
         self._attr_temperature_unit = UnitOfTemperature.CELSIUS
         self._attr_precision = PRECISION_TENTHS
         self._attr_hvac_modes = list(HA_TO_EQ_HVAC)
         self._attr_min_temp = EQ3BT_OFF_TEMP
         self._attr_max_temp = EQ3BT_MAX_TEMP
-        self._attr_preset_modes = list(Preset)
+        # "none" too: it is what preset_mode reports, and a scene sets it back.
+        self._attr_preset_modes = [PRESET_NONE, *Preset]
         self._attr_unique_id = format_mac(self._thermostat.mac)
         self._attr_should_poll = False
 
@@ -270,9 +274,18 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
             return Preset.OPEN
         return PRESET_NONE
 
+    async def async_turn_on(self) -> None:
+        """Back to the schedule."""
+        await self.async_set_hvac_mode(HVACMode.AUTO)
+
     async def async_set_preset_mode(self, preset_mode):
         """Set new preset mode."""
         match preset_mode:
+            case "none":  # PRESET_NONE
+                if self._thermostat.boost:
+                    await self._thermostat.async_set_boost(False)
+                if self._thermostat.away:
+                    await self._thermostat.async_set_away(False)
             case Preset.BOOST:
                 await self._thermostat.async_set_boost(True)
             case Preset.AWAY:

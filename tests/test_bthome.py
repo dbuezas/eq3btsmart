@@ -559,3 +559,25 @@ async def test_with_bthome_it_is_read_once_a_day(hass, valve):
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(days=1, minutes=11))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert [c[0] for c in valve.commands[commands:]] == [0x03]
+
+
+async def test_preset_none_ends_boost_and_away(hass, valve):
+    """A scene sets the preset it saw, often "none" (#104)."""
+    await setup_trv(hass)
+    assert "none" in hass.states.get(CLIMATE).attributes["preset_modes"]
+    await broadcast(hass, flags(mode=0, boost=1))
+    commands = len(valve.commands)
+    await call(hass, "set_preset_mode", preset_mode="none")
+    assert [c[0] for c in valve.commands[commands:]] == [0x45]  # boost off
+    assert valve.commands[-1] == bytes([0x45, 0x00])
+
+
+async def test_turn_off_and_on(hass, valve):
+    """Home Assistant asks for TURN_ON and TURN_OFF when there is an "off" mode (#109)."""
+    await setup_trv(hass)
+    await call(hass, "turn_off")
+    assert valve.target == 4.5
+    commands = len(valve.commands)
+    await call(hass, "turn_on")
+    assert [c[0] for c in valve.commands[commands:]] == [0x40]  # mode auto
+    assert valve.commands[-1] == bytes([0x40, 0x00])
