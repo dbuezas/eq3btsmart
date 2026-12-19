@@ -14,7 +14,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .bthome import async_follow_bthome, async_give_key_to_bthome, encryption_key
-from .schedule_api import async_register_schedule_api
+from .schedule_api import async_keep_known_week, async_load_known_weeks, async_register_schedule_api
 from .screen import async_register_screen_api, async_setup_screen
 from .services import async_register_services
 from .const import (
@@ -54,6 +54,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Once per Home Assistant: the screen's websocket API, and the screen card for dashboards."""
     async_register_screen_api(hass)
     async_register_schedule_api(hass)
+    await async_load_known_weeks(hass)
     # The cards are served and loaded with every dashboard, so they need no install of their own.
     # The version in their URL makes browsers fetch them again after an update.
     if "http" in hass.config.components:
@@ -98,6 +99,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_follow_bthome(hass, entry, thermostat)
     async_setup_screen(hass, entry, thermostat)
     async_show_version_on_device(hass, entry, thermostat)
+    async_keep_known_week(hass, entry, thermostat)
     async_give_key_to_bthome(hass, entry)
     async_register_services(hass)
 

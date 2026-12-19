@@ -8,6 +8,9 @@
  * Editing changes nothing on the thermostat until Save, as in the 2.0x firmware's web app: a week
  * being rearranged should not be written half-done to a radiator on every tap. The thermostat's
  * week (`saved`) and the one on screen (`week`) are the only state; "changed" is derived from them.
+ *
+ * Opening the card does not connect to the thermostat: it shows the week Home Assistant last read
+ * or saved. Only "Read from the thermostat" and "Save" use Bluetooth.
  */
 const DOMAIN = "dbuezas_eq3btsmart";
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -91,6 +94,19 @@ class Eq3ScheduleCard extends HTMLElement {
     if (first) { this._renderAll(); this._load(); }
   }
 
+  // The week may have changed elsewhere (the set_schedule action, the Fetch Schedule button, another
+  // browser) while the card was out of sight: when it shows again, it asks Home Assistant again.
+  // That costs no Bluetooth.
+  connectedCallback() {
+    this._onVisibility = this._onVisibility || (() => document.visibilityState === "visible" && this._load(true));
+    document.addEventListener("visibilitychange", this._onVisibility);
+    this._load(true);
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener("visibilitychange", this._onVisibility);
+  }
+
   getCardSize() { return 6; }
   getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" }; }
 
@@ -100,15 +116,28 @@ class Eq3ScheduleCard extends HTMLElement {
     return this._hass.callWS({ type: `${DOMAIN}/schedule/${command}`, entity_id: this._config.entity, ...data });
   }
 
-  _load(force = false) {
+  _load(merge = false) {
     if (!this._hass || !this._config || this._busy) return;
-    if (this._loaded === this._config.entity && !force) return;
+    if (this._loaded === this._config.entity && !merge) return;
     this._loaded = this._config.entity;
-    this._run("Reading the seven days…", () => this._ws("get"), (week) => {
-      this._saved = week;
-      this._week = clone(week);
-      if (!this._day) this._day = DAYS[(new Date().getDay() + 6) % 7];
-    });
+    this._run("Loading…", () => this._ws("get"), (r) => this._show(r, merge));
+  }
+
+  _refresh() {
+    this._run("Reading the seven days from the thermostat…", () => this._ws("refresh"), (r) => this._show(r));
+  }
+
+  /** merge: keep the days edited here and not saved; every other day follows the thermostat's. */
+  _show({ week, read_at }, merge = false) {
+    const edited = (d) => JSON.stringify(this._week[d]) !== JSON.stringify(this._saved[d]);
+    if (merge && week && this._week && this._saved) {
+      for (const d of DAYS) if (!edited(d)) this._week[d] = clone(week[d]);
+    } else {
+      this._week = week && clone(week);
+    }
+    this._readAt = read_at;
+    this._saved = week;
+    if (!this._day) this._day = DAYS[(new Date().getDay() + 6) % 7];
   }
 
   _save() {
@@ -117,14 +146,13 @@ class Eq3ScheduleCard extends HTMLElement {
     const entity = this._config.entity;
     const save = () => this._ws("set", { week: this._week }).catch(async (err) => {
       try {
-        const week = (await this._ws("get")).week;
-        if (this._config.entity === entity) this._saved = week;
+        const r = await this._ws("refresh");
+        if (this._config.entity === entity) { this._saved = r.week; this._readAt = r.read_at; }
       } catch (_) { /* the error below says enough */ }
       throw err;
     });
-    this._run("Saving…", save, (week) => {
-      this._saved = week;
-      this._week = clone(week);
+    this._run("Saving…", save, (r) => {
+      this._show(r);
       this._msg = "Saved. The thermostat follows it from its next switch point.";
     });
   }
@@ -138,7 +166,7 @@ class Eq3ScheduleCard extends HTMLElement {
     this._error = null;
     this._renderAll();
     call()
-      .then((r) => { if (this._config.entity === entity) done(r.week); })
+      .then((r) => { if (this._config.entity === entity) done(r); })
       .catch((err) => { if (this._config.entity === entity) this._error = err.message || String(err); })
       .finally(() => {
         this._busy = null;
@@ -224,11 +252,13 @@ class Eq3ScheduleCard extends HTMLElement {
     }
     const state = this._hass && this._hass.states[this._config.entity];
     const name = this._config.name || (state && state.attributes.friendly_name) || this._config.entity;
-    const status = this._busy || (this._changed ? "Not saved" : "");
+    const status = this._busy || (this._changed ? "Not saved"
+      : this._readAt ? `Read ${new Date(this._readAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}` : "");
     this._root.innerHTML = `<style>${STYLE}</style><ha-card>
       <div class="head"><div class="name">${esc(name)}</div><div class="status">${esc(status)}</div>
-        <button data-act="reload" ${this._busy ? "disabled" : ""} title="Read again from the thermostat">Reload</button></div>
-      ${this._week ? this._weekHtml() + this._editorHtml() : ""}
+        <button data-act="reload" ${this._busy ? "disabled" : ""} title="Connects to the thermostat over Bluetooth">Read from the thermostat</button></div>
+      ${this._week ? this._weekHtml() + this._editorHtml()
+        : this._busy || this._error ? "" : `<div class="msg">Not read yet. Press "Read from the thermostat" to load its week.</div>`}
       ${this._error ? `<div class="msg error">${esc(this._error)}</div>` : ""}
       ${this._msg ? `<div class="msg">${esc(this._msg)}</div>` : ""}
     </ha-card>`;
@@ -284,7 +314,7 @@ class Eq3ScheduleCard extends HTMLElement {
     const act = t.dataset.act;
     if (act === "reload") {
       if (this._changed && !confirm("Drop the changes that are not saved?")) return;
-      this._load(true);
+      this._refresh();
     } else if (act === "add") this._add();
     else if (act === "save") this._save();
     else if (act === "revert") { this._week = clone(this._saved); this._msg = null; this._renderAll(); }

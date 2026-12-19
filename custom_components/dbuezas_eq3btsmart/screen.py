@@ -57,7 +57,7 @@ class ScreenMirror:
     def state(self) -> dict:
         """What a card shows: the whole of it in every message, so a card keeps no other copy."""
         screen = self.thermostat.screen
-        return {"segments": screen.hex() if screen else None, "live": bool(self.live), "paused": self.paused}
+        return {"segments": screen.hex() if screen else None, "live": self.live, "paused": self.paused}
 
     @callback
     def watch(self, send: Callable[[dict], None]) -> Callable[[], None]:
@@ -92,13 +92,16 @@ class ScreenMirror:
     @callback
     def _reconcile(self) -> None:
         if self.wanted and self._task is None:
+            # A new run: not answered yet, whatever the last run ended on. Said before the task
+            # starts, so no card is told "connected" by the state a past run left.
+            self.live = None
+            self._publish()
             self._task = self._entry.async_create_background_task(
                 self._hass, self._run(), f"{DOMAIN} screen {self.thermostat.name}"
             )
         self._changed.set()  # a running loop looks at `wanted` again now
 
     async def _run(self) -> None:
-        self.live = None
         try:
             while self.wanted:
                 if time.monotonic() - self._last_activity > IDLE:

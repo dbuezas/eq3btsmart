@@ -1189,7 +1189,7 @@ async def test_the_week_is_read_day_by_day(hass, valve, hass_ws_client, version)
     valve.version = version  # eQ-3's firmware has the same schedule commands
     valve.days[2] = bytes([40, 144] * 7)  # Monday: 20 °C all day
     await setup_trv(hass, bthome=version == 0xCA)
-    result = await schedule(hass, hass_ws_client, "get")
+    result = await schedule(hass, hass_ws_client, "refresh")
     assert result["success"], result
     week = result["result"]["week"]
     assert week["mon"] == [{"temp": 20.0, "until": "24:00"}]
@@ -1237,7 +1237,7 @@ async def test_a_malformed_stored_day_is_read_settled(hass, valve, hass_ws_clien
     valve.days[5] = bytes([34, 120, 42, 114] + [34, 144] * 5)
     valve.days[6] = bytes([34, 36, 42, 132] + [34, 144] * 4 + [0xFF, 0xFF])
     valve.days[2] = bytes([34, 36, 42, 132, 34, 140, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
-    result = await schedule(hass, hass_ws_client, "get")
+    result = await schedule(hass, hass_ws_client, "refresh")
     week = result["result"]["week"]
     assert week["thu"] == [{"temp": 17.0, "until": "20:00"}, {"temp": 21.0, "until": "24:00"}]
     assert week["fri"] == DAY
@@ -1245,3 +1245,84 @@ async def test_a_malformed_stored_day_is_read_settled(hass, valve, hass_ws_clien
     # ...so the week, as read, can be saved back.
     result = await schedule(hass, hass_ws_client, "set", week=week)
     assert result["success"], result
+
+
+async def test_opening_the_schedule_card_does_not_connect(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    sent = len(valve.commands)
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["result"] == {"week": None, "read_at": None}
+    assert len(valve.commands) == sent  # nothing went to the thermostat
+    await schedule(hass, hass_ws_client, "refresh")
+    sent = len(valve.commands)
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["result"]["week"]["mon"] == DAY and result["result"]["read_at"]
+    assert len(valve.commands) == sent
+    # A saved week is what is shown next time.
+    flat = [{"temp": 19.0, "until": "24:00"}]
+    await schedule(hass, hass_ws_client, "set", week={d: flat for d in DAYS_})
+    result = await schedule(hass, hass_ws_client, "get")
+    assert result["result"]["week"]["sun"] == flat
+
+
+async def test_the_card_shows_changes_made_by_the_action_and_the_fetch_button(hass, valve, hass_ws_client):
+    # One week as last seen, whichever path read or wrote it.
+    await setup_trv(hass)
+    await hass.services.async_call("button", "press", {"entity_id": "button.trv_fetch_schedule"}, blocking=True)
+    assert (await schedule(hass, hass_ws_client, "get"))["result"]["week"]["mon"] == DAY
+    await hass.services.async_call(
+        DOMAIN,
+        "set_schedule",
+        {"entity_id": "button.trv_fetch_schedule", "days": ["tue"], "target_temp_0": 19},
+        blocking=True,
+    )
+    week = (await schedule(hass, hass_ws_client, "get"))["result"]["week"]
+    assert week["tue"] == [{"temp": 19.0, "until": "24:00"}] and week["mon"] == DAY
+
+
+async def test_watching_again_starts_as_not_answered_yet(hass, valve, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(f"{SCREEN}.RENEW", 0.05)
+    await setup_trv(hass)
+    client, _ = await watch(hass, hass_ws_client)
+    while not (await next_state(client))["live"]:
+        pass
+    await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": 1})
+    await asyncio.sleep(0.3)  # the run ends, having been answered
+    valve.reachable = False
+    client, _ = await watch(hass, hass_ws_client)
+    states = [await next_state(client) for _ in range(2)]
+    assert states[0]["live"] is None  # not "connected" from the run before
+    assert all(s["live"] is not True for s in states)
+
+
+async def test_a_partial_read_keeps_the_time_of_the_last_full_read(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    await schedule(hass, hass_ws_client, "refresh")
+    first = (await schedule(hass, hass_ws_client, "get"))["result"]["read_at"]
+    await hass.services.async_call(
+        DOMAIN, "set_schedule", {"entity_id": "button.trv_fetch_schedule", "days": ["tue"], "target_temp_0": 19},
+        blocking=True,
+    )
+    result = (await schedule(hass, hass_ws_client, "get"))["result"]
+    assert result["read_at"] == first and result["week"]["tue"] == [{"temp": 19.0, "until": "24:00"}]
+
+
+async def test_days_written_before_a_failure_are_kept(hass, valve, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(f"{LIB}.eq3btsmart.REPLY_TIMEOUT", 0.2)
+    await setup_trv(hass)
+    await schedule(hass, hass_ws_client, "refresh")
+    original = valve.answer
+
+    def out_of_range_after_the_weekend(value):
+        if value[0] == 0x10 and value[1] != 7 or value[0] == 0x20:
+            raise TimeoutError
+        return original(value)
+
+    valve.answer = out_of_range_after_the_weekend
+    weekend = [{"temp": 22.0, "until": "24:00"}]
+    week = {d: DAY for d in DAYS_} | {"sat": weekend, "sun": weekend, "wed": weekend}
+    result = await schedule(hass, hass_ws_client, "set", week=week)
+    assert not result["success"]
+    seen = (await schedule(hass, hass_ws_client, "get"))["result"]["week"]
+    assert seen["sat"] == seen["sun"] == weekend  # written and acknowledged
+    assert seen["wed"] == DAY  # never stored
