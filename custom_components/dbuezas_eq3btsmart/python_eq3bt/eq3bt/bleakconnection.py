@@ -41,9 +41,9 @@ IDLE_DISCONNECT = 5
 # The same while another thermostat waits for a connection slot: enough for the next request of a
 # burst to follow, so a read of several values does not connect again for each one.
 IDLE_DISCONNECT_SLOT_WANTED = 0.5
-# An adapter or proxy holds only a few links (3 on an ESPHome proxy). With all of them taken, try
-# again every SLOT_RETRY seconds, and start no new try SLOT_TIMEOUT after the request was made.
-SLOT_RETRY = 3
+# An adapter or proxy holds only a few links (3 on an ESPHome proxy). With all of them taken, look
+# again every SLOT_RETRY seconds, and give up SLOT_TIMEOUT after the request was made.
+SLOT_RETRY = 1
 SLOT_TIMEOUT = 120
 SLOT_COUNTS_SINCE = "2025.10.0"  # a Home Assistant from here on tells how many slots are free
 # A request refused with one of these right after a connect means the client wrote a handle the
@@ -152,10 +152,13 @@ class BleakConnection:
             self._idle_handle.cancel()
             self._idle_handle = None
 
+    def _idle_delay(self) -> float:
+        slot_wanted = not self._in_use() and any(conn._needs_slot() for conn in self._all)
+        return IDLE_DISCONNECT_SLOT_WANTED if slot_wanted else IDLE_DISCONNECT
+
     def _arm_idle(self):
         self._cancel_idle()
-        slot_wanted = not self._in_use() and any(conn._needs_slot() for conn in self._all)
-        delay = IDLE_DISCONNECT_SLOT_WANTED if slot_wanted else IDLE_DISCONNECT
+        delay = self._idle_delay()
         self._idle_handle = handle = self._hass.loop.call_later(
             delay, lambda: self._hass.async_create_task(self._async_idle_disconnect(handle))
         )
@@ -165,9 +168,11 @@ class BleakConnection:
         return self._conn is not None and self._conn.is_connected
 
     def rearm_idle(self):
-        """Look again at how long the idle link may stay: another one needs a slot, or in_use ended."""
+        """Close the idle link sooner if another one needs its slot by now. Never later: each one that
+        waits calls this again and again."""
         if self._idle_handle is not None:
-            self._arm_idle()
+            if self._idle_handle.when() > self._hass.loop.time() + self._idle_delay():
+                self._arm_idle()
 
     async def _async_idle_disconnect(self, handle):
         async with self._lock:  # never in the middle of a request
@@ -273,20 +278,24 @@ class BleakConnection:
         """Connect, waiting for a free connection slot. Any other failure is raised at once."""
         if self.is_connected:
             return self._conn
-        reason = None
+        waited, reason = False, None
         self._connecting = True
         try:
             while self._hass.loop.time() < deadline:
                 if self._needs_slot():
+                    # No try now: Home Assistant would only repeat it for more than half a minute.
                     for conn in self._all:
                         conn.rearm_idle()
-                try:
-                    return await self.async_get_connection()
-                except BleakError as ex:
-                    if not self._is_out_of_slots(ex):
-                        raise
-                    reason = ex
-                    _LOGGER.debug("[%s] no free connection slot, trying again: %s", self._name, ex)
+                else:
+                    try:
+                        return await self.async_get_connection()
+                    except BleakError as ex:
+                        if not self._is_out_of_slots(ex):
+                            raise
+                        reason = ex
+                if not waited:
+                    _LOGGER.debug("[%s] waiting for a free connection slot", self._name)
+                waited = True
                 try:
                     await asyncio.wait_for(self._terminate_event.wait(), SLOT_RETRY)
                 except TimeoutError:
@@ -294,7 +303,7 @@ class BleakConnection:
                 await self.throw_if_terminating()
         finally:
             self._connecting = False
-        if reason is None:
+        if not waited:
             raise BackendException("gave up: earlier requests to this thermostat took too long")
         raise BackendException("no free Bluetooth connection slot: other devices hold them") from reason
 

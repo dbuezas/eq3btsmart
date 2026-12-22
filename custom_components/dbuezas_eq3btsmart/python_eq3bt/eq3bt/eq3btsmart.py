@@ -794,7 +794,8 @@ class Thermostat:
 
     async def async_press(self, what: int, hold: int = 0):
         """Press a button or turn the wheel, as a person would."""
-        async with self._exclusive():
+        # A short wait for a connection slot: a press is meant for the screen as it is now.
+        async with self._exclusive(wait=10):
             await self._async_ask(cfg.press(what, hold), lambda d: cfg.is_tagged(d, cfg.PRESS))
 
     async def async_read_week(self) -> dict[str, list[dict]]:

@@ -147,6 +147,7 @@ async def test_slots_that_never_get_free(proxy, thermostats):
     proxy.links["a lock that stays connected"] = "AA"
     with patch(f"{MODULE}.SLOT_TIMEOUT", 0.3), pytest.raises(BackendException, match="no free Bluetooth"):
         await thermostats[0].async_make_request("ONLY CONNECT")
+    assert proxy.attempts == 0  # nothing to try while the proxy says it is full
 
 
 async def test_a_request_that_waited_behind_another_does_not_wait_again(proxy, thermostats):
