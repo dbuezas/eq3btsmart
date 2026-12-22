@@ -71,6 +71,7 @@ class Valve:
             await self.gates.pop(0).wait()
         if not self.reachable:
             raise Exception("Device not found")
+        value = value() if callable(value) else value
         self.commands.append(bytes(value))
         reply = self.answer(bytes(value))
         if reply is not None:
@@ -150,10 +151,10 @@ class Valve:
 def valve(enable_custom_integrations, enable_bluetooth):
     valve = Valve()
 
-    async def request(connection, value, retries=14):
+    async def request(connection, value, deadline=None):
         await valve.request(connection, value)
 
-    with patch(REQUEST, request):
+    with patch(REQUEST, request), patch.object(BleakConnection, "is_connected", True):
         yield valve
 
 
