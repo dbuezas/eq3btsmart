@@ -11,6 +11,7 @@ import asyncio
 import codecs
 import logging
 import struct
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from enum import IntEnum
@@ -108,6 +109,7 @@ class Thermostat:
         self._button_callbacks: list = []
         self.screen: bytes | None = None  # the 13 segment bytes of the last screen frame
         self._screen_callbacks: list = []
+        self._screen_leased = False  # changes of the screen are expected on the open link
         self.room_temperature: float | None = None
         # None without BTHome sensors, as on stock firmware.
         self.advertising: bool | None = None
@@ -122,6 +124,7 @@ class Thermostat:
         # One 2.0x exchange at a time: a read-modify-write must not interleave with another, and
         # two waiters for the same answer would both take the first one.
         self._exchange = asyncio.Lock()
+        self._deadline: float | None = None  # of the exchange that runs, for its connection slot
         self._waiters: list = []  # (match, future): commands waiting for their own answer
         self._radio_asked_after: datetime | None = None
         self._radio_silences = 0  # the radio was silent: ask again after
@@ -136,6 +139,7 @@ class Thermostat:
             hass=hass,
             callback=self.handle_notification,
             encryption_key=encryption_key,
+            in_use=lambda: bool(self._waiters) or self._screen_leased,
         )
 
     async def async_wait_until_seen(self, timeout: float) -> None:
@@ -296,19 +300,21 @@ class Thermostat:
     async def async_update(self):
         """Update the data from the thermostat. Always sets the current time."""
         _LOGGER.debug("[%s] Querying the device..", self.name)
-        time = datetime.now()
-        value = struct.pack(
-            "BBBBBBB",
-            PROP_INFO_QUERY,
-            time.year % 100,
-            time.month,
-            time.day,
-            time.hour,
-            time.minute,
-            time.second,
-        )
 
-        await self._conn.async_make_request(value)
+        def query() -> bytes:
+            time = datetime.now()
+            return struct.pack(
+                "BBBBBBB",
+                PROP_INFO_QUERY,
+                time.year % 100,
+                time.month,
+                time.day,
+                time.hour,
+                time.minute,
+                time.second,
+            )
+
+        await self._conn.async_make_request(query)
 
     async def async_query_schedule(self, day):
         _LOGGER.debug("[%s] Querying schedule..", self.name)
@@ -363,7 +369,7 @@ class Thermostat:
             }
         )
         # Only an acknowledged write is the thermostat's week (02 02 <day>, on eQ-3's firmware too).
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_ask(data, week_codec.is_write_ack)
         self._learn_written(data)
 
@@ -414,10 +420,14 @@ class Thermostat:
         if mode == Mode.Auto:
             return await self._async_set_mode(0)
         if mode == Mode.Manual:
-            temperature = max(
-                min(self.target_temperature, EQ3BT_MAX_TEMP), EQ3BT_MIN_TEMP
-            )
-            return await self._async_set_mode(0x40 | int(temperature * 2))
+
+            def manual() -> bytes:  # with the target at the time of sending: an earlier command may set it
+                temperature = max(
+                    min(self.target_temperature, EQ3BT_MAX_TEMP), EQ3BT_MIN_TEMP
+                )
+                return struct.pack("BB", PROP_MODE_WRITE, 0x40 | int(temperature * 2))
+
+            return await self._conn.async_make_request(manual)
 
     @property
     def away(self) -> bool | None:
@@ -616,18 +626,30 @@ class Thermostat:
             return True  # eQ-3's firmware, or a radio that stays silent: nothing more to read
         return bool(self.settings and self.adv_interval and self.access and self.adv_name)
 
+    @asynccontextmanager
+    async def _exclusive(self, wait: float | None = None):
+        """One exchange. Its wait for a connection slot counts from here, not from its turn."""
+        deadline = self._conn.deadline(wait)
+        async with self._exchange:
+            self._deadline = deadline
+            try:
+                yield
+            finally:
+                self._deadline = None
+
     async def _async_ask(self, command: bytes, match) -> bytes:
         """Send a command and return the notification that answers it; raise if none comes."""
         future = asyncio.get_running_loop().create_future()
         waiter = (match, future)
         self._waiters.append(waiter)
         try:
-            await self._conn.async_make_request(command)
+            await self._conn.async_make_request(command, self._deadline)
             return await asyncio.wait_for(future, REPLY_TIMEOUT)
         except TimeoutError as err:
             raise TimeoutError(f"no answer to {command[:1].hex()}") from err
         finally:
             self._waiters.remove(waiter)
+            self._conn.rearm_idle()
 
     async def _async_read_settings(self) -> Settings:
         return Settings.parse(await self._async_ask(bytes([cfg.READ_SETTINGS]), cfg.is_settings_reply))
@@ -637,7 +659,7 @@ class Thermostat:
 
     async def async_read_config(self):
         """Ask which firmware it runs, once, and on 2.0x read every setting."""
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_read_config()
 
     async def _async_read_config(self):
@@ -670,7 +692,7 @@ class Thermostat:
         The settings are read first: a command carries two values, and the other one, or the other
         bits of the screen mask, may have been changed on the thermostat or in the web app.
         """
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_change_settings(changes)
 
     async def _async_change_settings(self, changes):
@@ -695,12 +717,12 @@ class Thermostat:
             await self._async_read_settings()
 
     async def async_set_adv_interval(self, choice: int):
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_checked(cfg.set_adv_interval(choice))
 
     async def async_read_access(self) -> Access:
         """The radio's report, read now: whether a key is in force, and the PIN gate."""
-        async with self._exchange:
+        async with self._exclusive():
             return await self._async_read_access()
 
     def uses_key_from_options(self) -> bool:
@@ -709,12 +731,12 @@ class Thermostat:
         return bool(key and key.required)
 
     async def async_set_bluetooth(self, item: int, on: bool):
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_checked(cfg.set_bluetooth(item, on))
             await self._async_read_access()  # the report carries the switch
 
     async def async_set_adv_name(self, name: str):
-        async with self._exchange:
+        async with self._exclusive():
             for command in cfg.set_name(name):  # every write answers the name in force
                 reply = await self._async_ask(command, lambda d, sub=command[1]: cfg.is_name_reply(d, sub))
         result = reply[2]
@@ -730,21 +752,21 @@ class Thermostat:
             raise ValueError(f"The thermostat refused the command {command[:1].hex()}")
 
     async def async_set_pin(self, pin: str):
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_checked(cfg.set_pin(pin))
 
     async def async_show_text(self, message: str, seconds: float | None, scroll: float = 1.0):
         """Answered 01 0F once stored. Stored is not shown: a boost or a fault keeps the screen."""
         command = cfg.show_text(message, seconds, scroll)
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_checked(command)
 
     async def async_clear_text(self):
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_checked(cfg.CLEAR_TEXT)
 
     async def async_unpair_all(self):
-        async with self._exchange:
+        async with self._exclusive():
             await self._async_checked(cfg.UNPAIR_ALL)
 
     def register_screen_callback(self, on_screen):
@@ -754,21 +776,31 @@ class Thermostat:
 
     async def async_screen_lease(self):
         """Ask for the screen, and to be sent each change for the next 10 seconds."""
-        async with self._exchange:
-            await self._async_ask(cfg.screen(cfg.SCREEN_LEASE), cfg.is_screen_reply)
+        # A short wait for a connection slot: the screen card asks again every few seconds while open.
+        async with self._exclusive(wait=10):
+            self._screen_leased = True
+            try:
+                await self._async_ask(cfg.screen(cfg.SCREEN_LEASE), cfg.is_screen_reply)
+            except Exception:
+                self._screen_leased = False
+                self._conn.rearm_idle()
+                raise
 
     async def async_screen_cancel(self):
         """Stop the pushes now, rather than when the lease runs out."""
-        await self._conn.async_make_request(cfg.screen(cfg.SCREEN_CANCEL))
+        self._screen_leased = False
+        if self._conn.is_connected:  # else not worth a connection: the lease ends by itself
+            await self._conn.async_make_request(cfg.screen(cfg.SCREEN_CANCEL))
 
     async def async_press(self, what: int, hold: int = 0):
         """Press a button or turn the wheel, as a person would."""
-        async with self._exchange:
+        # A short wait for a connection slot: a press is meant for the screen as it is now.
+        async with self._exclusive(wait=10):
             await self._async_ask(cfg.press(what, hold), lambda d: cfg.is_tagged(d, cfg.PRESS))
 
     async def async_read_week(self) -> dict[str, list[dict]]:
         """The seven days as the thermostat holds them: seven reads, as a group read answers one day."""
-        async with self._exchange:
+        async with self._exclusive():
             return await self._async_read_week()
 
     async def _async_read_week(self) -> dict[str, list[dict]]:
@@ -788,7 +820,7 @@ class Thermostat:
         """Store a whole week, in as few writes as it allows, and return what the thermostat holds then."""
         for periods in week.values():
             week_codec.validate_day(periods)
-        async with self._exchange:
+        async with self._exclusive():
             for day, periods in week_codec.plan(week):
                 command = week_codec.encode_day(day, periods)
                 await self._async_ask(command, week_codec.is_write_ack)
