@@ -45,10 +45,6 @@
     "bthome_disabled": {
       "title": "{name}: BTHome sensors disabled",
       "description": "Enable them."
-    },
-    "no_slot_counts": {
-      "title": "Home Assistant changed something this integration uses",
-      "description": "Home Assistant {version} no longer tells how many Bluetooth connection slots are free ({error}). The thermostats keep working, but with many thermostats on one Bluetooth proxy a command may fail when all the slots are taken.\n\nPlease report it on GitHub (the link below), if nobody has yet."
     }
   }
 }

@@ -3,10 +3,6 @@
     "bthome_disabled": {
       "title": "{name}: sensori BTHome disabilitati",
       "description": "Riattivali."
-    },
-    "no_slot_counts": {
-      "title": "Home Assistant ha cambiato qualcosa che questa integrazione usa",
-      "description": "Home Assistant {version} non indica più quanti slot di connessione Bluetooth sono liberi ({error}). I termostati continuano a funzionare, ma con molti termostati su un solo proxy Bluetooth un comando può fallire quando tutti gli slot sono occupati.\n\nSegnalalo su GitHub (il link qui sotto), se nessuno l'ha ancora fatto."
     }
   }
 }

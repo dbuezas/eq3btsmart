@@ -109,7 +109,6 @@ class Thermostat:
         self._button_callbacks: list = []
         self.screen: bytes | None = None  # the 13 segment bytes of the last screen frame
         self._screen_callbacks: list = []
-        self._screen_leased = False  # changes of the screen are expected on the open link
         self.room_temperature: float | None = None
         # None without BTHome sensors, as on stock firmware.
         self.advertising: bool | None = None
@@ -139,7 +138,6 @@ class Thermostat:
             hass=hass,
             callback=self.handle_notification,
             encryption_key=encryption_key,
-            in_use=lambda: bool(self._waiters) or self._screen_leased,
         )
 
     async def async_wait_until_seen(self, timeout: float) -> None:
@@ -649,7 +647,6 @@ class Thermostat:
             raise TimeoutError(f"no answer to {command[:1].hex()}") from err
         finally:
             self._waiters.remove(waiter)
-            self._conn.rearm_idle()
 
     async def _async_read_settings(self) -> Settings:
         return Settings.parse(await self._async_ask(bytes([cfg.READ_SETTINGS]), cfg.is_settings_reply))
@@ -778,17 +775,10 @@ class Thermostat:
         """Ask for the screen, and to be sent each change for the next 10 seconds."""
         # A short wait for a connection slot: the screen card asks again every few seconds while open.
         async with self._exclusive(wait=10):
-            self._screen_leased = True
-            try:
-                await self._async_ask(cfg.screen(cfg.SCREEN_LEASE), cfg.is_screen_reply)
-            except Exception:
-                self._screen_leased = False
-                self._conn.rearm_idle()
-                raise
+            await self._async_ask(cfg.screen(cfg.SCREEN_LEASE), cfg.is_screen_reply)
 
     async def async_screen_cancel(self):
         """Stop the pushes now, rather than when the lease runs out."""
-        self._screen_leased = False
         if self._conn.is_connected:  # else not worth a connection: the lease ends by itself
             await self._conn.async_make_request(cfg.screen(cfg.SCREEN_CANCEL))
 
