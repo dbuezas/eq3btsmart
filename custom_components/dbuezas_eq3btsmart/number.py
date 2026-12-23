@@ -42,6 +42,10 @@ async def async_setup_entry(
 
 
 class Base(EQ3Entity, NumberEntity):
+    # The name in the unique id, for an entity that was renamed: with another unique id, Home Assistant
+    # would take it for a new entity.
+    _old_name: str | None = None
+
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
@@ -55,8 +59,7 @@ class Base(EQ3Entity, NumberEntity):
 
     @property
     def unique_id(self) -> str:
-        assert self.name
-        return format_mac(self._thermostat.mac) + "_" + self.name
+        return format_mac(self._thermostat.mac) + "_" + (self._old_name or self.name)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -111,9 +114,11 @@ class OffsetTemperature(Base):
 
 
 class WindowOpenTemperature(Base):
+    _old_name = "Window Open"  # as the binary sensor
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        self._attr_name = "Window Open"
+        self._attr_name = "Window Open Temperature"
 
     @property
     def native_value(self):
@@ -201,9 +206,11 @@ class AwayForHours(EQ3Entity, RestoreNumber):
 
 
 class AwayTemperature(Base, RestoreNumber):
+    _old_name = "Away"  # as the switch
+
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
-        self._attr_name = "Away"
+        self._attr_name = "Away Temperature"
 
     async def async_added_to_hass(self) -> None:
         """Restore last state."""
