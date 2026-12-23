@@ -37,6 +37,7 @@ CONNECT_ATTEMPTS = 2
 IDLE_DISCONNECT = 5
 # How long a request waits for its turn and for a connection slot, from when it was made.
 CONNECT_TIMEOUT = 120
+TURN_TIMEOUT = 25  # one connect: bleak_retry_connector gives it 20 s, but tries some errors 9 times
 SLOT_RETRY = 1  # seconds until it looks for a free connection slot again
 BURST_GAP = 0.5  # a link idle for less may get the next request of a burst: not closed for its slot
 PROXY_LOCKS = f"{DOMAIN}_proxy_locks"  # in hass.data: the source of a proxy -> its lock
@@ -228,11 +229,12 @@ class BleakConnection:
         return self._hass.data.setdefault(PROXY_LOCKS, {}).setdefault(info.source, asyncio.Lock())
 
     def _slot_holders(self) -> set[str]:
-        """Who holds the slots of the adapters and proxies it could use; empty if one is free."""
+        """Who holds the slots of the adapters and proxies it could use; empty if one is free or its own."""
         try:
             slots = [device.scanner.get_allocations() for device in self._scanner_devices()]
-            if all(s.slots and not s.free for s in slots):
-                return {mac for s in slots for mac in s.allocated}
+            holders = {mac for s in slots for mac in s.allocated}
+            if all(s.slots and not s.free for s in slots) and self._mac.upper() not in holders:
+                return holders
         except (AttributeError, TypeError):
             # One does not count them, or Home Assistant changed: this is not in its documented API.
             # Then bleak_retry_connector waits for a slot, and the idle links close by themselves.
@@ -261,14 +263,16 @@ class BleakConnection:
             return self._conn
         failures = 0
         try:
-            async with asyncio.timeout_at(deadline):
-                while True:
+            async with asyncio.timeout_at(deadline) as waiting:
+                while self._hass.loop.time() < deadline:
                     try:
                         async with self._proxy_lock():
                             await self._async_wait_for_slot()
                             await self.throw_if_terminating()
-                            return await self.async_get_connection()
-                    except BleakError as ex:
+                            waiting.reschedule(None)  # its turn: a slow connect may end later
+                            async with asyncio.timeout(TURN_TIMEOUT):
+                                return await self.async_get_connection()
+                    except (BleakError, TimeoutError) as ex:
                         # A missing slot is not the thermostat's failure. But Home Assistant gives
                         # the same error when nothing sees the thermostat.
                         no_slot = isinstance(ex, BleakOutOfConnectionSlotsError)
@@ -276,9 +280,11 @@ class BleakConnection:
                             failures += 1
                             if failures == CONNECT_ATTEMPTS:
                                 raise
+                    waiting.reschedule(deadline)
                     await asyncio.sleep(SLOT_RETRY)
+                raise TimeoutError
         except TimeoutError as ex:
-            raise BackendException("no free Bluetooth connection in time") from ex
+            raise BackendException("no Bluetooth connection in time") from ex
 
     async def async_get_connection(self):
         # TEST (eq3-firmware-mod HA191): reuse the open link; connecting again forces

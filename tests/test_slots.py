@@ -217,7 +217,7 @@ async def test_a_thermostat_out_of_range_is_not_waited_for(proxy, thermostats):
 async def test_slots_that_never_get_free(proxy, thermostats):
     proxy.slots = 1
     proxy.links["a lock that stays connected"] = "AA"
-    with patch(f"{MODULE}.CONNECT_TIMEOUT", 0.3), pytest.raises(BackendException, match="no free Bluetooth"):
+    with patch(f"{MODULE}.CONNECT_TIMEOUT", 0.3), pytest.raises(BackendException, match="no Bluetooth connection in time"):
         await thermostats[0].async_make_request("ONLY CONNECT")
 
 
@@ -233,6 +233,34 @@ async def test_no_flood_of_connects_while_the_slots_are_taken(proxy, thermostats
     ):
         await thermostats[0].async_make_request("ONLY CONNECT")
     assert proxy.attempts <= 9 * 7
+
+
+async def test_a_connect_that_started_may_end_after_the_deadline(proxy, thermostats):
+    """Only the wait is short for a press or the live screen, not a slow connect."""
+    proxy.takes = {thermostats[0]._mac: 0.4}
+    await thermostats[0].async_make_request("ONLY CONNECT", thermostats[0].deadline(0.2))
+    assert proxy.connects == 1
+
+
+async def test_one_turn_is_bounded_whatever_the_library_retries(proxy, thermostats):
+    """It tries some errors 9 times, which would hold up the others all that time."""
+    proxy.error = "ESP_GATT_CONN_CONN_CANCEL"
+    start = time.monotonic()
+    with (
+        patch("bleak_retry_connector.calculate_backoff_time", return_value=0.5),
+        patch(f"{MODULE}.TURN_TIMEOUT", 0.3, create=True),
+        pytest.raises(BackendException),
+    ):
+        await thermostats[0].async_make_request("ONLY CONNECT")
+    assert time.monotonic() - start < 2
+
+
+async def test_its_own_slot_is_not_waited_for(proxy, thermostats):
+    """A disconnect that failed can leave it taken."""
+    proxy.slots = 1
+    proxy.links["a dead link"] = thermostats[0]._mac
+    assert not thermostats[0]._slot_holders()
+    assert thermostats[1]._slot_holders()
 
 
 async def test_a_request_that_waited_behind_another_does_not_wait_again(proxy, thermostats):
