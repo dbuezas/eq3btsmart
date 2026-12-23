@@ -132,7 +132,7 @@ Status = "Status" / Struct(
     Const(0x01, Int8ub),
     "mode" / ModeFlags,
     "valve" / Int8ub,  # type: ignore
-    Const(0x04, Int8ub),
+    "ui_state" / Int8ub,  # type: ignore
     "target_temp" / TempAdapter(Int8ub),
     "away"
     / IfThenElse(  # noqa: W503

@@ -159,7 +159,7 @@ cannot draw.
 ## How it talks to the thermostat
 
 - **2.0x firmware:** the state comes from the BTHome broadcast. The thermostat is read once a day as
-  a fallback.
+  a fallback. If it loses its clock, as after a battery change, it gets the time about 5 minutes later.
 - **eQ-3's firmware:** there is no broadcast, so the thermostat is read every 10 minutes.
 - A thermostat has only one Bluetooth link. The integration holds it only for a request and closes it
   5 s after the last one, so a burst of changes shares one connection. Home Assistant's Bluetooth

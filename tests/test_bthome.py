@@ -44,6 +44,7 @@ class Valve:
     reachable = True
     gates = []  # events that the next requests wait for, one each
     mode = 0x21  # manual, locked
+    ui_state = 4  # running; 0 is the date screen
     away = bytes(4)  # day, year - 2000, half hours, month: read only with the away flag (0x02)
 
     def __init__(self):
@@ -87,7 +88,7 @@ class Valve:
         connection._callback(bytearray(self.status()))
 
     def status(self):
-        return [2, 1, self.mode, 50, 4, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
+        return [2, 1, self.mode, 50, self.ui_state, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
 
     def answer(self, value):
         """The answers of the commands that do not answer with a status, as the firmware sends them."""
@@ -1375,3 +1376,102 @@ async def test_text_on_the_screen(hass, valve):
     with pytest.raises(vol.Invalid):
         await show(message="0123456789")
     assert len(valve.commands) == sent
+
+
+# ---- a lost clock (#160) ---------------------------------------------------------------------------
+
+# Packets of a real 2.0x thermostat: on its date screen, with its state, and with the broadcast off.
+NO_CLOCK = bytes.fromhex("02010511074670b75bffa64a1390904f654251133e09096551332d44657634")
+STATE = bytes.fromhex("0201051016d2fc4009000f00150019001f012d00")
+SWITCHED_OFF = bytes.fromhex("02010509096551332d44657634")
+NAME_ONLY = bytes.fromhex("09096551332d44657634")
+
+
+async def hear(hass, raw, minute):
+    """One packet, `minute` minutes from now. As Home Assistant does, it carries the old BTHome data."""
+    _get_manager(hass).scanner_adv_received(
+        BluetoothServiceInfoBleak(
+            name="eQ3-TRV", address=MAC, rssi=-60, manufacturer_data={},
+            service_data={"0000fcd2-0000-1000-8000-00805f9b34fb": flags()},
+            service_uuids=[], source="local", device=BLEDevice(MAC, "eQ3-TRV", {}), advertisement=None,
+            connectable=True, time=time.monotonic() + minute * 60, tx_power=None, raw=raw,
+        )
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def times_sent(hass, valve, *packets):
+    """The minutes at which the time was sent, for (minute, packet) pairs."""
+    sent = []
+    for minute, raw in packets:
+        before = len(valve.commands)
+        await hear(hass, raw, minute)
+        new = [c[0] for c in valve.commands[before:]]
+        assert set(new) <= {0x03}  # only the time, not the settings
+        sent += [minute] * len(new)
+    return sent
+
+
+async def test_a_thermostat_that_lost_its_clock_gets_the_time(hass, valve):
+    await setup_trv(hass)
+    packets = [(0, STATE)] + [(m, NO_CLOCK) for m in range(1, 60)]
+    assert await times_sent(hass, valve, *packets) == [6, 16, 26]  # three tries, then the daily read
+
+
+async def test_its_state_again_ends_the_tries(hass, valve):
+    await setup_trv(hass)
+    packets = [(1, NO_CLOCK), (6, NO_CLOCK), (7, STATE), (17, NO_CLOCK), (21, NO_CLOCK), (22, NO_CLOCK)]
+    assert await times_sent(hass, valve, *packets) == [6, 22]
+
+
+@pytest.mark.parametrize("raw", [SWITCHED_OFF, NAME_ONLY, STATE, None])
+async def test_what_is_not_a_lost_clock(hass, valve, raw):
+    await setup_trv(hass)
+    assert await times_sent(hass, valve, *[(m, raw) for m in range(60)]) == []
+
+
+async def test_a_short_gap_after_an_update_is_not_a_lost_clock(hass, valve):
+    await setup_trv(hass)
+    assert await times_sent(hass, valve, (0, STATE), (1, NO_CLOCK), (4, NO_CLOCK), (5, STATE), (9, NO_CLOCK)) == []
+
+
+async def test_the_name_between_two_packets_changes_nothing(hass, valve):
+    await setup_trv(hass)
+    assert await times_sent(hass, valve, (1, NO_CLOCK), (3, NAME_ONLY), (6, NO_CLOCK)) == [6]
+
+
+async def test_without_bthome_the_ten_minute_read_gives_the_time(hass, valve):
+    valve.version = 148
+    await setup_trv(hass, bthome=False)
+    assert await times_sent(hass, valve, *[(m, NO_CLOCK) for m in range(60)]) == []
+
+
+async def test_out_of_reach_with_a_lost_clock_is_tried_again(hass, valve, caplog):
+    await setup_trv(hass)
+    valve.reachable = False
+    assert await times_sent(hass, valve, (1, NO_CLOCK), (6, NO_CLOCK)) == []
+    assert "sending the time failed" in caplog.text
+    valve.reachable = True
+    assert await times_sent(hass, valve, (15, NO_CLOCK), (16, NO_CLOCK)) == [16]
+
+
+async def test_an_older_home_assistant_has_no_such_callback(hass, valve, monkeypatch):
+    from homeassistant.components import bluetooth
+
+    monkeypatch.delattr(bluetooth, "async_register_advertisement_callback")
+    await setup_trv(hass)
+    assert hass.states.get(CLIMATE).state == "heat"
+
+
+async def test_a_status_from_the_date_screen_keeps_the_last_values(hass, valve, caplog):
+    """Its answer to the time still says ui state 0 (#163)."""
+    await setup_trv(hass, bthome=False)
+    valve.ui_state, valve.target = 0, 0
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 20
+    assert "Error" not in caplog.text
+    valve.ui_state, valve.target = 4, 22
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=20, seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
