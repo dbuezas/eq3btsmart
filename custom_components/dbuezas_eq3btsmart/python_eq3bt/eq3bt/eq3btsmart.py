@@ -52,6 +52,7 @@ EQ3BT_MIN_OFFSET = -3.5
 EQ3BT_MAX_OFFSET = 3.5
 
 
+UI_RUNNING = 4  # ui state of a status: any other is a start-up phase or a fault screen
 RADIO_SILENCES = 3  # scans in a row without the radio's answer before it is taken for eQ-3's
 REPLY_TIMEOUT = 5  # seconds for a command's own answer, after the request itself
 
@@ -234,12 +235,16 @@ class Thermostat:
         updated = True
         if data[0] == PROP_INFO_RETURN and data[1] == 1:
             _LOGGER.debug("[%s] Got status: %s", self.name, codecs.encode(data, "hex"))
-            self._status = Status.parse(data)
-            self._last_read_ok = True  # the status, and only it, is what "read" means
-            assert self._status
-            self._presets = self._status.presets
-            self._broadcast = {}
-            _LOGGER.debug("[%s] Parsed status: %s", self.name, self._status)
+            status = Status.parse(data)
+            assert status
+            _LOGGER.debug("[%s] Parsed status: %s", self.name, status)
+            if status.ui_state == UI_RUNNING:
+                self._status = status
+                self._last_read_ok = True  # the status, and only it, is what "read" means
+                self._presets = status.presets
+                self._broadcast = {}
+            else:
+                updated = False  # its target and mode may not be set yet: keep the last ones
 
         elif data[0] == PROP_SCHEDULE_RETURN:
             # A group read echoes the group byte (7-9), not the day it answered for: not learned.
