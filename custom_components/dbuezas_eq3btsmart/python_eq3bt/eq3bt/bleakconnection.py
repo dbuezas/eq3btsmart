@@ -36,6 +36,7 @@ CONNECT_ATTEMPTS = 2
 IDLE_DISCONNECT = 5
 # How long a request waits for its turn and for a connection slot, from when it was made.
 CONNECT_TIMEOUT = 120
+SLOT_RETRY = 1  # bleak_retry_connector waits for a slot too, but not always
 PROXY_LOCKS = f"{DOMAIN}_proxy_locks"  # in hass.data: the source of a proxy -> its lock
 # A request refused with one of these right after a connect means the client wrote a handle the
 # thermostat no longer has: the attribute table BlueZ (or an ESPHome proxy, in its flash) saved before
@@ -234,6 +235,7 @@ class BleakConnection:
                         # error when nothing sees the thermostat any more.
                         if not self._scanner_devices():
                             raise
+                        await asyncio.sleep(SLOT_RETRY)
                     except BleakError:
                         failures += 1
                         if failures == CONNECT_ATTEMPTS:

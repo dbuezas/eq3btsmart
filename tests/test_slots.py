@@ -88,6 +88,7 @@ def proxy():
         patch(f"{MODULE}.BleakClient", proxy.client()),
         patch("bleak_retry_connector.calculate_backoff_time", return_value=0.01),
         patch(f"{MODULE}.IDLE_DISCONNECT", 0.3),
+        patch(f"{MODULE}.SLOT_RETRY", 0.1),
     ):
         yield proxy
 
@@ -159,6 +160,19 @@ async def test_slots_that_never_get_free(proxy, thermostats):
     proxy.links["a lock that stays connected"] = "AA"
     with patch(f"{MODULE}.CONNECT_TIMEOUT", 0.3), pytest.raises(BackendException, match="no free Bluetooth"):
         await thermostats[0].async_make_request("ONLY CONNECT")
+
+
+async def test_no_flood_of_connects_while_the_slots_are_taken(proxy, thermostats):
+    """bleak_retry_connector does not always wait between its 9 attempts."""
+    proxy.slots = 1
+    proxy.links["a lock that stays connected"] = "AA"
+    with (
+        patch("bleak_retry_connector.calculate_backoff_time", return_value=0),
+        patch(f"{MODULE}.CONNECT_TIMEOUT", 0.3),
+        pytest.raises(BackendException),
+    ):
+        await thermostats[0].async_make_request("ONLY CONNECT")
+    assert proxy.attempts <= 9 * 4
 
 
 async def test_a_request_that_waited_behind_another_does_not_wait_again(proxy, thermostats):
