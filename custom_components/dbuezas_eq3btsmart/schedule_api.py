@@ -15,6 +15,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .python_eq3bt.eq3bt.bleakconnection import CommandRefused
 from .python_eq3bt.eq3bt.week import DAYS, validate_day
 
 PERIOD = vol.Schema({vol.Required("temp"): vol.Coerce(float), vol.Required("until"): str})
@@ -127,6 +128,9 @@ async def ws_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         return
     try:
         await thermostat.async_write_week(msg["week"])
+    except CommandRefused as ex:
+        connection.send_error(msg["id"], "refused", str(ex))
+        return
     except Exception as ex:  # noqa: BLE001
         connection.send_error(msg["id"], "not_answered", f"The thermostat did not answer: {ex}")
         return

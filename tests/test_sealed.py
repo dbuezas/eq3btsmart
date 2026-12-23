@@ -2,8 +2,10 @@
 
 tests/sealed_fixture.json is a copy of eq3-custom-fw/webapp/src/device/sealed_fixture.json.
 """
+import asyncio
 import json
 import pathlib
+from types import SimpleNamespace
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -52,8 +54,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESCCM  # noqa: E402
 
 from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt import sealed  # noqa: E402
 from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import (  # noqa: E402
+    PROP_NTFY_UUID,
     PROP_WRITE_UUID,
     BleakConnection,
+    CommandRefused,
     EncryptionKeyRefused,
     NoEncryptedChannel,
 )
@@ -258,3 +262,63 @@ async def test_a_key_change_on_an_open_link_keeps_the_session(hass):
     conn.shutdown()
     assert nonce_requests == [1]
     assert radio.commands == [bytes([0x41, 0x2A]), bytes([0x41, 0x2B])]
+
+
+# ---- a refused command (#163) ----------------------------------------------------------------------
+
+STATUS, REFUSAL = b"\x02\x01\x09\x2a\x04\x2e\x00", b"\x02\x80\x00\x00"
+SET_TARGET = b"\x41\x2e"
+
+
+class Answers(Radio):
+    """Gives these answers, one to each command. Also over the plain channel, when it holds no key."""
+
+    def __init__(self, key, *answers):
+        super().__init__(key)
+        self.answers = list(answers)
+
+    async def start_notify(self, uuid, handler):
+        self.notify = handler
+
+    async def write_gatt_char(self, uuid, data, response):
+        if data != sealed.NONCE_REQUEST:
+            self.reply = self.answers.pop(0)
+        await super().write_gatt_char(uuid, data, response)
+        if uuid == PROP_WRITE_UUID:
+            await self.notify(SimpleNamespace(uuid=PROP_NTFY_UUID), bytearray(self.reply))
+
+    @property
+    def sent(self):
+        return self.commands + self.plain_writes
+
+
+@pytest.mark.parametrize("key", [KEY, None])
+async def test_a_refused_command_is_sent_twice_and_raises(hass, key):
+    radio = Answers(key, REFUSAL, REFUSAL, STATUS)
+    conn, _, patched = await connect(hass, radio, key)
+    with patched:
+        with pytest.raises(CommandRefused, match="TRV: the thermostat refused the command"):
+            await conn.async_make_request(SET_TARGET)
+        assert radio.sent == [SET_TARGET] * 2
+        assert radio.is_connected  # the link is fine
+        await conn.async_make_request(SET_TARGET)  # accepted now
+    conn.shutdown()
+
+
+async def test_a_damaged_command_is_sent_again_before_any_other(hass):
+    radio = Answers(None, REFUSAL, STATUS, STATUS)
+    conn, _, patched = await connect(hass, radio, None)
+    newer = b"\x41\x30"
+    with patched:
+        await asyncio.gather(conn.async_make_request(SET_TARGET), conn.async_make_request(newer))
+    assert radio.sent == [SET_TARGET, SET_TARGET, newer]
+    conn.shutdown()
+
+
+async def test_an_unknown_command_gets_the_same_answer_and_is_not_refused(hass):
+    radio = Answers(None, REFUSAL)
+    conn, _, patched = await connect(hass, radio, None)
+    with patched:
+        await conn.async_make_request(b"\x16")
+    assert radio.sent == [b"\x16"]
+    conn.shutdown()

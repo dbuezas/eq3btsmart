@@ -6,7 +6,12 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import custom_components.dbuezas_eq3btsmart  # noqa: F401, before Home Assistant looks for its own
-from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import BleakConnection
+from custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.bleakconnection import (
+    REFUSABLE,
+    REFUSAL,
+    BleakConnection,
+    CommandRefused,
+)
 import pytest
 import voluptuous as vol
 from bleak.backends.device import BLEDevice
@@ -57,6 +62,7 @@ class Valve:
         self.access_flags = 0b01  # broadcast on, no PIN gate
         self.name = b"TRV"
         self.key_in_force = False
+        self.refuses = False  # it answers 02 80 to the REFUSABLE commands
         self.refuse = set()  # command ids answered 01 <id> FF
         self.name_result = 0
         self.radio = True  # False: the radio is still eQ-3's and drops 51 and 5B
@@ -74,6 +80,9 @@ class Valve:
             raise Exception("Device not found")
         value = value() if callable(value) else value
         self.commands.append(bytes(value))
+        if self.refuses and value[0] in REFUSABLE:
+            connection._callback(bytearray(REFUSAL))
+            raise CommandRefused("TRV")
         reply = self.answer(bytes(value))
         if reply is not None:
             if self.push_first:
@@ -1484,3 +1493,47 @@ async def test_a_status_from_the_date_screen_keeps_the_last_values(hass, valve, 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=20, seconds=2))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+
+
+# ---- a refused command (#163) ----------------------------------------------------------------------
+
+REFUSED = "refused the command"
+
+
+@pytest.mark.parametrize(("domain", "service", "data"), [
+    ("climate", "set_temperature", {"entity_id": CLIMATE, "temperature": 23}),
+    ("climate", "set_hvac_mode", {"entity_id": CLIMATE, "hvac_mode": "auto"}),
+    ("climate", "set_hvac_mode", {"entity_id": CLIMATE, "hvac_mode": "heat"}),
+    ("climate", "set_hvac_mode", {"entity_id": CLIMATE, "hvac_mode": "off"}),
+    ("climate", "set_preset_mode", {"entity_id": CLIMATE, "preset_mode": "eco"}),
+    ("climate", "set_preset_mode", {"entity_id": CLIMATE, "preset_mode": "comfort"}),
+    ("climate", "set_preset_mode", {"entity_id": CLIMATE, "preset_mode": "boost"}),
+    ("lock", "unlock", {"entity_id": "lock.trv_locked"}),
+    ("switch", "turn_on", {"entity_id": "switch.trv_away"}),
+    ("number", "set_value", {"entity_id": "number.trv_comfort", "value": 22}),
+    ("number", "set_value", {"entity_id": "number.trv_offset", "value": 1}),
+    ("number", "set_value", {"entity_id": "number.trv_window_open", "value": 10}),
+    ("switch", "turn_off", {"entity_id": "switch.trv_window_auto_detect"}),
+    (DOMAIN, "set_schedule", {"entity_id": "button.trv_fetch_schedule", "days": ["mon"], "target_temp_0": 17}),
+])
+async def test_a_refused_command_is_an_error(hass, valve, domain, service, data):
+    await setup_trv(hass)
+    valve.refuses = True
+    with pytest.raises(HomeAssistantError, match=REFUSED):
+        await hass.services.async_call(domain, service, data, blocking=True)
+    await hass.async_block_till_done()
+    state = hass.states.get(CLIMATE)
+    assert (state.state, state.attributes["temperature"]) == ("heat", 20)  # as before
+
+
+async def test_the_schedule_card_says_that_the_week_was_refused(hass, valve, hass_ws_client):
+    await setup_trv(hass)
+    valve.refuses = True
+    client = await hass_ws_client(hass)
+    day = [{"temp": 17, "until": "24:00"}]
+    await client.send_json_auto_id({
+        "type": f"{DOMAIN}/schedule/set", "entity_id": CLIMATE,
+        "week": {name: day for name in ("sat", "sun", "mon", "tue", "wed", "thu", "fri")},
+    })
+    error = (await client.receive_json())["error"]
+    assert error["code"] == "refused" and REFUSED in error["message"]
