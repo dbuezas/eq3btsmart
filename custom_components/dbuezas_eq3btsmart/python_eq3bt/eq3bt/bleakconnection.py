@@ -5,6 +5,7 @@ asyncio functions to synchronous architecture of python-eq3bt.
 """
 import asyncio
 import logging
+import weakref
 from contextlib import nullcontext
 
 from bleak import BleakClient
@@ -36,7 +37,8 @@ CONNECT_ATTEMPTS = 2
 IDLE_DISCONNECT = 5
 # How long a request waits for its turn and for a connection slot, from when it was made.
 CONNECT_TIMEOUT = 120
-SLOT_RETRY = 1  # bleak_retry_connector waits for a slot too, but not always
+SLOT_RETRY = 1  # seconds until it looks for a free connection slot again
+BURST_GAP = 0.5  # a link idle for less may get the next request of a burst: not closed for its slot
 PROXY_LOCKS = f"{DOMAIN}_proxy_locks"  # in hass.data: the source of a proxy -> its lock
 # A request refused with one of these right after a connect means the client wrote a handle the
 # thermostat no longer has: the attribute table BlueZ (or an ESPHome proxy, in its flash) saved before
@@ -68,6 +70,9 @@ _LOGGER = logging.getLogger(__name__)
 class BleakConnection:
     """Representation of a BTLE Connection."""
 
+    # Every thermostat's connection: they share the slots of the adapters and proxies.
+    _all: weakref.WeakSet["BleakConnection"] = weakref.WeakSet()
+
     def __init__(
         self,
         mac: str,
@@ -76,12 +81,15 @@ class BleakConnection:
         hass: HomeAssistant,
         callback,
         encryption_key=lambda: None,
+        in_use=lambda: False,
     ):
         """Initialize the connection.
 
         encryption_key() gives the thermostat's key (sealed.EncryptionKey) or None, read again for
-        each request.
+        each request. in_use() tells that more is expected on the open link (an answer, the live
+        screen), so it is not closed for another thermostat.
         """
+        self._in_use = in_use
         self._encryption_key = encryption_key
         self._mac = mac
         self._name = name
@@ -97,6 +105,7 @@ class BleakConnection:
         self._connection_callbacks = []
         self._round_robin = 0
         self._idle_handle = None  # the pending idle disconnect
+        self._all.add(self)
         # The encrypted channel, per link: the client it was opened on, its session nonce, the
         # command counter, and the reply being reassembled.
         self._sealed_conn: BleakClient | None = None
@@ -150,7 +159,7 @@ class BleakConnection:
         async with self._lock:  # never in the middle of a request
             if self._idle_handle is not handle:
                 return  # a request came while this waited for the lock, and armed a new timer
-            self._idle_handle = None
+            self._cancel_idle()  # it may be early, for another thermostat
             if self._conn is not None and self._conn.is_connected:
                 _LOGGER.debug("[%s] idle, disconnecting", self._name)
                 await self._async_drop_link()
@@ -218,6 +227,34 @@ class BleakConnection:
             return nullcontext()
         return self._hass.data.setdefault(PROXY_LOCKS, {}).setdefault(info.source, asyncio.Lock())
 
+    def _slot_holders(self) -> set[str]:
+        """Who holds the slots of the adapters and proxies it could use; empty if one is free."""
+        try:
+            slots = [device.scanner.get_allocations() for device in self._scanner_devices()]
+            if all(s.slots and not s.free for s in slots):
+                return {mac for s in slots for mac in s.allocated}
+        except (AttributeError, TypeError):
+            # One does not count them, or Home Assistant changed: this is not in its documented API.
+            # Then bleak_retry_connector waits for a slot, and the idle links close by themselves.
+            pass
+        return set()
+
+    async def _async_wait_for_slot(self):
+        """While every slot is taken, close the thermostat's link that has been idle the longest."""
+        while holders := self._slot_holders():
+            await self.throw_if_terminating()
+            before = self._hass.loop.time() + IDLE_DISCONNECT - BURST_GAP
+            idle = [
+                conn for conn in self._all
+                if conn._mac.upper() in holders and not conn._in_use()
+                and conn._idle_handle is not None and conn._idle_handle.when() < before
+            ]
+            if idle:
+                conn = min(idle, key=lambda conn: conn._idle_handle.when())
+                await conn._async_idle_disconnect(conn._idle_handle)
+            else:
+                await asyncio.sleep(SLOT_RETRY)
+
     async def _async_connect(self, deadline: float) -> BleakClient:
         """Connect. One that does not answer goes once more to the back of the proxy's queue."""
         if self.is_connected:
@@ -228,18 +265,18 @@ class BleakConnection:
                 while True:
                     try:
                         async with self._proxy_lock():
+                            await self._async_wait_for_slot()
                             await self.throw_if_terminating()
                             return await self.async_get_connection()
-                    except BleakOutOfConnectionSlotsError:
-                        # Not the thermostat's failure: wait on. But Home Assistant gives the same
-                        # error when nothing sees the thermostat any more.
-                        if not self._scanner_devices():
-                            raise
-                        await asyncio.sleep(SLOT_RETRY)
-                    except BleakError:
-                        failures += 1
-                        if failures == CONNECT_ATTEMPTS:
-                            raise
+                    except BleakError as ex:
+                        # A missing slot is not the thermostat's failure. But Home Assistant gives
+                        # the same error when nothing sees the thermostat.
+                        no_slot = isinstance(ex, BleakOutOfConnectionSlotsError)
+                        if not (no_slot and self._scanner_devices()):
+                            failures += 1
+                            if failures == CONNECT_ATTEMPTS:
+                                raise
+                    await asyncio.sleep(SLOT_RETRY)
         except TimeoutError as ex:
             raise BackendException("no free Bluetooth connection in time") from ex
 

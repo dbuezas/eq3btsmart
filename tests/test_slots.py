@@ -26,9 +26,18 @@ class Proxy:
         self.links = {}  # client: address
         self.most = self.connects = self.attempts = 0
         self.sees = True
+        self.counts = True  # it reports its slots
         self.error = None  # the thermostat's own failure, whatever the slots
+        self.lag = 0.01  # none on a dongle
         self.takes = {}  # address: seconds to connect
         self.radio = asyncio.Lock()  # it holds several links, but opens only one at a time
+
+    def get_allocations(self):
+        if not self.counts:
+            return None
+        return SimpleNamespace(
+            slots=self.slots, free=self.slots - len(self.links), allocated=list(self.links.values())
+        )
 
     def scanners(self, hass, address, connectable):
         return [SimpleNamespace(scanner=self)] if self.sees else []
@@ -46,7 +55,8 @@ class Proxy:
                 proxy.attempts += 1
                 if len(proxy.links) >= proxy.slots or not proxy.sees:
                     raise BleakError("No backend with an available connection slot that can reach address")
-                await asyncio.sleep(0.01)  # on its way to the proxy: others may take the last slot
+                if proxy.lag:  # on its way to the proxy: others may take the last slot
+                    await asyncio.sleep(proxy.lag)
                 if proxy.error:
                     raise BleakError(proxy.error)
                 if len(proxy.links) >= proxy.slots:
@@ -87,8 +97,8 @@ def proxy():
         patch(f"{MODULE}.bluetooth.BaseHaRemoteScanner", Proxy),
         patch(f"{MODULE}.BleakClient", proxy.client()),
         patch("bleak_retry_connector.calculate_backoff_time", return_value=0.01),
-        patch(f"{MODULE}.IDLE_DISCONNECT", 0.3),
-        patch(f"{MODULE}.SLOT_RETRY", 0.1),
+        patch(f"{MODULE}.SLOT_RETRY", 0.05),
+        patch(f"{MODULE}.BURST_GAP", 0.1),
     ):
         yield proxy
 
@@ -103,10 +113,59 @@ def thermostats(hass, proxy):
         conn._cancel_idle()
 
 
-async def test_five_thermostats_share_three_slots(proxy, thermostats):
-    await asyncio.gather(*(conn.async_make_request("ONLY CONNECT") for conn in thermostats))
+@pytest.mark.parametrize("dongle", [False, True])
+async def test_five_thermostats_share_three_slots(proxy, thermostats, dongle):
+    proxy.lag = 0 if dongle else 0.01
+    start = time.monotonic()
+    with patch(f"{MODULE}.bluetooth.BaseHaRemoteScanner", str if dongle else Proxy):
+        await asyncio.gather(*(conn.async_make_request("ONLY CONNECT") for conn in thermostats))
     assert proxy.connects == 5
     assert proxy.most == 3  # several links open at once: only the connects take turns
+    assert time.monotonic() - start < 3  # the idle links did not keep their slots for the 5 seconds
+
+
+async def test_only_the_longest_idle_link_is_closed_and_only_for_its_slot(proxy, thermostats):
+    for conn in thermostats[:3]:
+        await conn.async_make_request("ONLY CONNECT")
+        assert len(proxy.links) == proxy.connects  # there was a free slot: none closed
+    await asyncio.sleep(0.2)
+    await thermostats[3].async_make_request("ONLY CONNECT")
+    assert [conn.is_connected for conn in thermostats] == [False, True, True, True, False]
+
+
+async def test_a_link_in_use_stays_while_another_waits(proxy, thermostats):
+    """An answer or the live screen is expected on it."""
+    proxy.slots = 1
+    in_use = True
+    thermostats[0]._in_use = lambda: in_use
+    await thermostats[0].async_make_request("ONLY CONNECT")
+    waiting = asyncio.create_task(thermostats[1].async_make_request("ONLY CONNECT"))
+    await asyncio.sleep(0.4)
+    assert thermostats[0].is_connected and not waiting.done()
+    in_use = False
+    await asyncio.wait_for(waiting, 2)
+
+
+async def test_a_burst_keeps_its_link_while_another_waits(proxy, thermostats):
+    proxy.slots = 1
+
+    async def burst():
+        for _ in range(4):
+            await thermostats[0].async_make_request("ONLY CONNECT")
+            await asyncio.sleep(0.02)
+
+    first = asyncio.create_task(burst())
+    await asyncio.sleep(0.03)
+    await thermostats[1].async_make_request("ONLY CONNECT")
+    await first
+    assert proxy.connects == 2
+
+
+async def test_without_slot_counts_a_request_waits_for_an_idle_link_to_close(proxy, thermostats):
+    proxy.counts = False
+    with patch(f"{MODULE}.IDLE_DISCONNECT", 0.3):
+        await asyncio.gather(*(conn.async_make_request("ONLY CONNECT") for conn in thermostats))
+    assert proxy.connects == 5
 
 
 async def test_a_burst_shares_one_connect(proxy, thermostats):
@@ -165,6 +224,7 @@ async def test_slots_that_never_get_free(proxy, thermostats):
 async def test_no_flood_of_connects_while_the_slots_are_taken(proxy, thermostats):
     """bleak_retry_connector does not always wait between its 9 attempts."""
     proxy.slots = 1
+    proxy.counts = False
     proxy.links["a lock that stays connected"] = "AA"
     with (
         patch("bleak_retry_connector.calculate_backoff_time", return_value=0),
@@ -172,7 +232,7 @@ async def test_no_flood_of_connects_while_the_slots_are_taken(proxy, thermostats
         pytest.raises(BackendException),
     ):
         await thermostats[0].async_make_request("ONLY CONNECT")
-    assert proxy.attempts <= 9 * 4
+    assert proxy.attempts <= 9 * 7
 
 
 async def test_a_request_that_waited_behind_another_does_not_wait_again(proxy, thermostats):

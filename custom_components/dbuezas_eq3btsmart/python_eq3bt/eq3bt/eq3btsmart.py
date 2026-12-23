@@ -109,6 +109,7 @@ class Thermostat:
         self._button_callbacks: list = []
         self.screen: bytes | None = None  # the 13 segment bytes of the last screen frame
         self._screen_callbacks: list = []
+        self._screen_until = 0.0  # its changes are expected on the open link, in loop time
         self.room_temperature: float | None = None
         # None without BTHome sensors, as on stock firmware.
         self.advertising: bool | None = None
@@ -138,6 +139,7 @@ class Thermostat:
             hass=hass,
             callback=self.handle_notification,
             encryption_key=encryption_key,
+            in_use=lambda: bool(self._waiters) or hass.loop.time() < self._screen_until,
         )
 
     async def async_wait_until_seen(self, timeout: float) -> None:
@@ -776,9 +778,11 @@ class Thermostat:
         # A short wait for a connection slot: the screen card asks again every few seconds while open.
         async with self._exclusive(wait=10):
             await self._async_ask(cfg.screen(cfg.SCREEN_LEASE), cfg.is_screen_reply)
+            self._screen_until = asyncio.get_running_loop().time() + 10
 
     async def async_screen_cancel(self):
         """Stop the pushes now, rather than when the lease runs out."""
+        self._screen_until = 0.0
         if self._conn.is_connected:  # else not worth a connection: the lease ends by itself
             await self._conn.async_make_request(cfg.screen(cfg.SCREEN_CANCEL))
 
