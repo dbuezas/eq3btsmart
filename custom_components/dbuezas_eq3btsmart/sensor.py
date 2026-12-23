@@ -88,9 +88,10 @@ class ValveSensor(Base):
         self._attr_name = "Valve"
         self._attr_icon = "mdi:pipe-valve"
         self._attr_native_unit_of_measurement = "%"
+        self._attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
-    def state(self):
+    def native_value(self):
         return self._thermostat.valve_state
 
 
