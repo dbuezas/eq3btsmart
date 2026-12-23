@@ -1420,8 +1420,17 @@ async def test_a_thermostat_that_lost_its_clock_gets_the_time(hass, valve):
 
 async def test_its_state_again_ends_the_tries(hass, valve):
     await setup_trv(hass)
-    packets = [(1, NO_CLOCK), (6, NO_CLOCK), (7, STATE), (17, NO_CLOCK), (21, NO_CLOCK), (22, NO_CLOCK)]
-    assert await times_sent(hass, valve, *packets) == [6, 22]
+    packets = [(1, NO_CLOCK), (3, NO_CLOCK), (6, NO_CLOCK), (7, STATE), (8, NO_CLOCK), (12, NO_CLOCK), (13, NO_CLOCK)]
+    assert await times_sent(hass, valve, *packets) == [6, 13]
+
+
+@pytest.mark.parametrize("between", [[], [(m, SWITCHED_OFF) for m in range(30, 60)]])
+async def test_a_second_battery_change_waits_the_five_minutes_too(hass, valve, between):
+    """With its broadcast off, no BTHome data tells that the first one is over."""
+    await setup_trv(hass)
+    first = [(m, NO_CLOCK) for m in range(1, 30)]
+    second = [(m, NO_CLOCK) for m in range(60, 70)]
+    assert await times_sent(hass, valve, *first, *between, *second) == [6, 16, 26, 65]
 
 
 @pytest.mark.parametrize("raw", [SWITCHED_OFF, NAME_ONLY, STATE, None])
@@ -1437,7 +1446,7 @@ async def test_a_short_gap_after_an_update_is_not_a_lost_clock(hass, valve):
 
 async def test_the_name_between_two_packets_changes_nothing(hass, valve):
     await setup_trv(hass)
-    assert await times_sent(hass, valve, (1, NO_CLOCK), (3, NAME_ONLY), (6, NO_CLOCK)) == [6]
+    assert await times_sent(hass, valve, (1, NO_CLOCK), (2, NO_CLOCK), (3, NAME_ONLY), (6, NO_CLOCK)) == [6]
 
 
 async def test_without_bthome_the_ten_minute_read_gives_the_time(hass, valve):
@@ -1449,10 +1458,10 @@ async def test_without_bthome_the_ten_minute_read_gives_the_time(hass, valve):
 async def test_out_of_reach_with_a_lost_clock_is_tried_again(hass, valve, caplog):
     await setup_trv(hass)
     valve.reachable = False
-    assert await times_sent(hass, valve, (1, NO_CLOCK), (6, NO_CLOCK)) == []
+    assert await times_sent(hass, valve, (1, NO_CLOCK), (3, NO_CLOCK), (6, NO_CLOCK)) == []
     assert "sending the time failed" in caplog.text
     valve.reachable = True
-    assert await times_sent(hass, valve, (15, NO_CLOCK), (16, NO_CLOCK)) == [16]
+    assert await times_sent(hass, valve, (10, NO_CLOCK), (14, NO_CLOCK), (16, NO_CLOCK)) == [16]
 
 
 async def test_an_older_home_assistant_has_no_such_callback(hass, valve, monkeypatch):

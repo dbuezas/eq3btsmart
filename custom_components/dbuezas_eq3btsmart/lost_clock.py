@@ -35,6 +35,7 @@ def async_watch_lost_clock(hass: HomeAssistant, entry: ConfigEntry, thermostat: 
         return  # an older Home Assistant: the daily read gives the time
     due = None  # when to send the time; None while the thermostat broadcasts its state
     tries = 0
+    last = 0.0  # when eQ-3's packet was last heard
 
     async def send_time() -> None:
         _LOGGER.info("[%s] it lost its clock: sending the time", thermostat.name)
@@ -45,17 +46,18 @@ def async_watch_lost_clock(hass: HomeAssistant, entry: ConfigEntry, thermostat: 
 
     @callback
     def on_advertisement(info: bluetooth.BluetoothServiceInfoBleak) -> None:
-        nonlocal due, tries
+        nonlocal due, tries, last
         raw = info.raw or b""  # None from a scanner that does not give the packet
         if BTHOME_DATA in raw:
             due, tries = None, 0
         elif EQ3_UUID not in raw or thermostat.advertising is None:
-            pass  # says nothing, or no BTHome: then it is read, and gets the time, every 10 minutes
-        elif due is None:
-            due = info.time + FIRST_TRY
+            return  # says nothing, or no BTHome: then it is read, and gets the time, every 10 minutes
+        elif due is None or info.time - last > FIRST_TRY:  # after a silence it may be a new battery change
+            due, tries = info.time + FIRST_TRY, 0
         elif info.time >= due and tries < TRIES:
             due, tries = info.time + NEXT_TRY, tries + 1
             entry.async_create_background_task(hass, send_time(), f"{DOMAIN} time for {thermostat.mac}")
+        last = info.time
 
     entry.async_on_unload(
         bluetooth.async_register_advertisement_callback(hass, on_advertisement, thermostat.mac.upper())
