@@ -20,6 +20,7 @@ from bleak_retry_connector import clear_cache as clear_bluez_cache
 from ...const import DOMAIN, Adapter
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from . import BackendException
 from typing import cast
@@ -51,6 +52,21 @@ STALE_LAYOUT_ERRORS = ("Invalid handle", "Illegal parameter", "ATT error: 0x01")
 PROP_WRITE_UUID = "3fa4585a-ce4a-3bad-db4b-b8df8179ea09"
 PROP_NTFY_UUID = "d0e8434d-cd29-0996-af41-6c90f4e0eb2a"
 
+# The commands a thermostat refuses, with this answer, while its clock is not set, while it measures
+# the valve and on a fault screen (PROTOCOL.md 4). It is also the answer to a command that the firmware
+# does not know, so it means a refusal only for these.
+REFUSABLE = (0x10, 0x11, 0x13, 0x14, 0x30, 0x40, 0x41, 0x43, 0x44, 0x45, 0x80, 0xE0)
+REFUSAL = b"\x02\x80"
+
+
+class CommandRefused(HomeAssistantError):
+    """The thermostat refused a command and changed nothing."""
+
+    def __init__(self, name: str):
+        super().__init__(
+            f"{name}: the thermostat refused the command. It does that while its clock is not set, while "
+            "it measures the valve, and while it shows an error (F1 to F3)"
+        )
 
 
 class EncryptionKeyRefused(Exception):
@@ -98,6 +114,7 @@ class BleakConnection:
         self._hass = hass
         self._callback = callback
         self._notify_event = asyncio.Event()
+        self._refused = False  # a refusal came since the last command was sent
         self._terminate_event = asyncio.Event()
         self.rssi = None
         self._lock = asyncio.Lock()
@@ -337,11 +354,16 @@ class BleakConnection:
             raise BackendException("Can't connect")
         return self._conn
 
+    def _received(self, data: bytearray) -> None:
+        if data[:2] == REFUSAL:
+            self._refused = True
+        self._notify_event.set()
+        self._callback(data)
+
     async def on_notification(self, handle: BleakGATTCharacteristic, data: bytearray):
         """Handle Callback from a Bluetooth (GATT) request."""
         if PROP_NTFY_UUID == handle.uuid:
-            self._notify_event.set()
-            self._callback(data)
+            self._received(data)
         else:
             _LOGGER.error(
                 "[%s] wrong charasteristic: %s, %s",
@@ -374,8 +396,7 @@ class BleakConnection:
             return
         whole = self._reassembler.push(plain, counter, more)
         if whole is not None:
-            self._notify_event.set()
-            self._callback(bytearray(whole))
+            self._received(bytearray(whole))
 
     async def _async_open_sealed(self, conn) -> None:
         """Once per link: listen on the encrypted channel and ask for its session nonce."""
@@ -438,13 +459,20 @@ class BleakConnection:
         value may be a function that gives the bytes: called once the link is up, for a command that
         must not be older than the wait for it (the clock). deadline: from deadline(), taken when
         the command was asked for, so that the wait for earlier ones counts too.
+
+        Raises CommandRefused if the thermostat refuses it. A status push could end the request before
+        a refusal comes, but in the states where it refuses the thermostat pushes nothing.
         """
         if deadline is None:
             deadline = self.deadline()
         async with self._lock:  # only one concurrent request per thermostat
             self._cancel_idle()
             try:
-                await self._async_make_request_once(value, deadline)
+                # A command damaged on its way gets the same answer as a refused one: once more, before
+                # any other command, to be sure.
+                if await self._async_make_request_once(value, deadline):
+                    if await self._async_make_request_once(value, deadline):
+                        raise CommandRefused(self._name)
             finally:
                 if not self._terminate_event.is_set():
                     self._arm_idle()
@@ -483,8 +511,8 @@ class BleakConnection:
             self._missing_channel_cleared = True
             await self._async_clear_gatt_cache()
 
-    async def _async_make_request_once(self, value, deadline):
-        """One try. Only the connect is tried again (_async_connect)."""
+    async def _async_make_request_once(self, value, deadline) -> bool:
+        """One try. Only the connect is tried again (_async_connect). True if it was refused."""
         try:
             await self.throw_if_terminating()
             conn = await self._async_connect(deadline)
@@ -492,6 +520,7 @@ class BleakConnection:
             if callable(value):
                 value = value()
             self._notify_event.clear()
+            self._refused = False
             if value != "ONLY CONNECT":
                 # With a key the command goes over the encrypted channel, which needs no pairing
                 # (it works even when the thermostat demands a PIN); without one, as plain text.
@@ -522,6 +551,7 @@ class BleakConnection:
                         self._notify_conn = conn
                     await conn.write_gatt_char(PROP_WRITE_UUID, value, response=True)
                 await asyncio.wait_for(self._notify_event.wait(), REQUEST_TIMEOUT)
+            return self._refused and value[0] in REFUSABLE
         except Exception as ex:
             await self.throw_if_terminating()
             # While the link is still up (see the method). A refused key is not a stale layout.
