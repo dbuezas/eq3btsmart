@@ -6,23 +6,20 @@ asyncio functions to synchronous architecture of python-eq3bt.
 import asyncio
 import logging
 import weakref
+from contextlib import nullcontext
 
-from awesomeversion import AwesomeVersion
 from bleak import BleakClient
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.exc import BleakError
 from bleak_retry_connector import (
     NO_RSSI_VALUE,
-    BleakConnectionError,
     BleakOutOfConnectionSlotsError,
     establish_connection,
 )
 from bleak_retry_connector import clear_cache as clear_bluez_cache
 from ...const import DOMAIN, Adapter
 from homeassistant.components import bluetooth
-from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import issue_registry as ir
 
 from . import BackendException
 from typing import cast
@@ -38,14 +35,12 @@ CONNECT_ATTEMPTS = 2
 # schedule, a few clicks on the target) shares one connect, and an idle thermostat holds no link
 # (a held link costs battery and halves the advert rate a scanner receives).
 IDLE_DISCONNECT = 5
-# The same while another thermostat waits for a connection slot: enough for the next request of a
-# burst to follow, so a read of several values does not connect again for each one.
-IDLE_DISCONNECT_SLOT_WANTED = 0.5
-# An adapter or proxy holds only a few links (3 on an ESPHome proxy). With all of them taken, look
-# again every SLOT_RETRY seconds, and give up SLOT_TIMEOUT after the request was made.
-SLOT_RETRY = 1
-SLOT_TIMEOUT = 120
-SLOT_COUNTS_SINCE = "2025.10.0"  # a Home Assistant from here on tells how many slots are free
+# How long a request waits for its turn and for a connection slot, from when it was made.
+CONNECT_TIMEOUT = 120
+TURN_TIMEOUT = 25  # one connect: bleak_retry_connector gives it 20 s, but tries some errors 9 times
+SLOT_RETRY = 1  # seconds until it looks for a free connection slot again
+BURST_GAP = 0.5  # a link idle for less may get the next request of a burst: not closed for its slot
+PROXY_LOCKS = f"{DOMAIN}_proxy_locks"  # in hass.data: the source of a proxy -> its lock
 # A request refused with one of these right after a connect means the client wrote a handle the
 # thermostat no longer has: the attribute table BlueZ (or an ESPHome proxy, in its flash) saved before
 # the thermostat's firmware changed. That request fails; the saved table is cleared, so the next
@@ -93,7 +88,7 @@ class BleakConnection:
 
         encryption_key() gives the thermostat's key (sealed.EncryptionKey) or None, read again for
         each request. in_use() tells that more is expected on the open link (an answer, the live
-        screen), so it does not close early for another thermostat.
+        screen), so it is not closed for another thermostat.
         """
         self._in_use = in_use
         self._encryption_key = encryption_key
@@ -111,7 +106,6 @@ class BleakConnection:
         self._connection_callbacks = []
         self._round_robin = 0
         self._idle_handle = None  # the pending idle disconnect
-        self._connecting = False
         self._all.add(self)
         # The encrypted channel, per link: the client it was opened on, its session nonce, the
         # command counter, and the reply being reassembled.
@@ -152,33 +146,21 @@ class BleakConnection:
             self._idle_handle.cancel()
             self._idle_handle = None
 
-    def _idle_delay(self) -> float:
-        slot_wanted = not self._in_use() and any(conn._needs_slot() for conn in self._all)
-        return IDLE_DISCONNECT_SLOT_WANTED if slot_wanted else IDLE_DISCONNECT
-
     def _arm_idle(self):
         self._cancel_idle()
-        delay = self._idle_delay()
         self._idle_handle = handle = self._hass.loop.call_later(
-            delay, lambda: self._hass.async_create_task(self._async_idle_disconnect(handle))
+            IDLE_DISCONNECT, lambda: self._hass.async_create_task(self._async_idle_disconnect(handle))
         )
 
     @property
     def is_connected(self) -> bool:
         return self._conn is not None and self._conn.is_connected
 
-    def rearm_idle(self):
-        """Close the idle link sooner if another one needs its slot by now. Never later: each one that
-        waits calls this again and again."""
-        if self._idle_handle is not None:
-            if self._idle_handle.when() > self._hass.loop.time() + self._idle_delay():
-                self._arm_idle()
-
     async def _async_idle_disconnect(self, handle):
         async with self._lock:  # never in the middle of a request
             if self._idle_handle is not handle:
                 return  # a request came while this waited for the lock, and armed a new timer
-            self._idle_handle = None
+            self._cancel_idle()  # it may be early, for another thermostat
             if self._conn is not None and self._conn.is_connected:
                 _LOGGER.debug("[%s] idle, disconnecting", self._name)
                 await self._async_drop_link()
@@ -232,80 +214,77 @@ class BleakConnection:
             if (d := x.ble_device.details) and d.get("props", {}).get("Adapter") == self._adapter
         ]
 
-    def _slots(self) -> list:
-        """The connection slots of each of them; None from one that does not count its slots."""
+    def _proxy_lock(self):
+        """Held while a link opens through a proxy; a local adapter needs none.
+
+        An ESPHome proxy opens one link at a time and queues the others, but the 20 seconds that
+        bleak_retry_connector gives each connect run in that queue too: behind a thermostat that does
+        not answer, the others would time out. BlueZ waits for an advertisement of each one first, so
+        there they do not hold each other up.
+        """
+        info = bluetooth.async_last_service_info(self._hass, self._mac, connectable=True)
+        scanner = info and bluetooth.async_scanner_by_source(self._hass, info.source)
+        if self._adapter != Adapter.AUTO or not isinstance(scanner, bluetooth.BaseHaRemoteScanner):
+            return nullcontext()
+        return self._hass.data.setdefault(PROXY_LOCKS, {}).setdefault(info.source, asyncio.Lock())
+
+    def _slot_holders(self) -> set[str]:
+        """Who holds the slots of the adapters and proxies it could use; empty if one is free or its own."""
         try:
             slots = [device.scanner.get_allocations() for device in self._scanner_devices()]
-            return [(s.free, s.allocated) if s and s.slots else None for s in slots]
-        except (AttributeError, TypeError) as ex:
-            # Not in Home Assistant's documented API, so it may change. Without it everything works,
-            # but a thermostat gives up sooner when the slots are taken.
-            self._report_no_slot_counts(ex)
-            return []
+            holders = {mac for s in slots for mac in s.allocated}
+            if all(s.slots and not s.free for s in slots) and self._mac.upper() not in holders:
+                return holders
+        except (AttributeError, TypeError):
+            # One does not count them, or Home Assistant changed: this is not in its documented API.
+            # Then bleak_retry_connector waits for a slot, and the idle links close by themselves.
+            pass
+        return set()
 
-    def _report_no_slot_counts(self, ex: Exception) -> None:
-        _LOGGER.debug("[%s] Home Assistant does not tell the connection slots: %s", self._name, ex)
-        if AwesomeVersion(HA_VERSION) < SLOT_COUNTS_SINCE:
-            return  # too old to have them: nothing to report
-        ir.async_create_issue(  # one for all the thermostats; gone after a restart
-            self._hass,
-            DOMAIN,
-            "no_slot_counts",
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="no_slot_counts",
-            translation_placeholders={"version": HA_VERSION, "error": str(ex)},
-            learn_more_url="https://github.com/dbuezas/eq3btsmart/issues",
-        )
-
-    def _needs_slot(self) -> bool:
-        """It is connecting, every slot it could use is taken, and none of them is already its own."""
-        slots = self._slots() if self._connecting else []
-        return bool(slots) and all(
-            s is not None and not s[0] and self._mac.upper() not in s[1] for s in slots
-        )
-
-    def _is_out_of_slots(self, ex: BleakError) -> bool:
-        """The connect failed for lack of a free slot, not because the thermostat did not answer."""
-        if isinstance(ex, BleakOutOfConnectionSlotsError):
-            # Home Assistant gives the same error when nothing sees the thermostat any more.
-            return bool(self._scanner_devices())
-        # Several thermostats raced for the last slot: the proxy refuses the others with no reason
-        # (a thermostat that does not answer gives one, which is another exception).
-        return isinstance(ex, BleakConnectionError) and self._needs_slot()
+    async def _async_wait_for_slot(self):
+        """While every slot is taken, close the thermostat's link that has been idle the longest."""
+        while holders := self._slot_holders():
+            await self.throw_if_terminating()
+            before = self._hass.loop.time() + IDLE_DISCONNECT - BURST_GAP
+            idle = [
+                conn for conn in self._all
+                if conn._mac.upper() in holders and not conn._in_use()
+                and conn._idle_handle is not None and conn._idle_handle.when() < before
+            ]
+            if idle:
+                conn = min(idle, key=lambda conn: conn._idle_handle.when())
+                await conn._async_idle_disconnect(conn._idle_handle)
+            else:
+                await asyncio.sleep(SLOT_RETRY)
 
     async def _async_connect(self, deadline: float) -> BleakClient:
-        """Connect, waiting for a free connection slot. Any other failure is raised at once."""
+        """Connect. One that does not answer goes once more to the back of the proxy's queue."""
         if self.is_connected:
             return self._conn
-        waited, reason = False, None
-        self._connecting = True
+        failures = 0
         try:
-            while self._hass.loop.time() < deadline:
-                if self._needs_slot():
-                    # No try now: Home Assistant would only repeat it for more than half a minute.
-                    for conn in self._all:
-                        conn.rearm_idle()
-                else:
+            async with asyncio.timeout_at(deadline) as waiting:
+                while self._hass.loop.time() < deadline:
                     try:
-                        return await self.async_get_connection()
-                    except BleakError as ex:
-                        if not self._is_out_of_slots(ex):
-                            raise
-                        reason = ex
-                if not waited:
-                    _LOGGER.debug("[%s] waiting for a free connection slot", self._name)
-                waited = True
-                try:
-                    await asyncio.wait_for(self._terminate_event.wait(), SLOT_RETRY)
-                except TimeoutError:
-                    pass
-                await self.throw_if_terminating()
-        finally:
-            self._connecting = False
-        if not waited:
-            raise BackendException("gave up: earlier requests to this thermostat took too long")
-        raise BackendException("no free Bluetooth connection slot: other devices hold them") from reason
+                        async with self._proxy_lock():
+                            await self._async_wait_for_slot()
+                            await self.throw_if_terminating()
+                            waiting.reschedule(None)  # its turn: a slow connect may end later
+                            async with asyncio.timeout(TURN_TIMEOUT):
+                                return await self.async_get_connection()
+                    except (BleakError, TimeoutError) as ex:
+                        # A missing slot is not the thermostat's failure. But Home Assistant gives
+                        # the same error when nothing sees the thermostat.
+                        no_slot = isinstance(ex, BleakOutOfConnectionSlotsError)
+                        if not (no_slot and self._scanner_devices()):
+                            failures += 1
+                            if failures == CONNECT_ATTEMPTS:
+                                raise
+                    waiting.reschedule(deadline)
+                    await asyncio.sleep(SLOT_RETRY)
+                raise TimeoutError
+        except TimeoutError as ex:
+            raise BackendException("no Bluetooth connection in time") from ex
 
     async def async_get_connection(self):
         # TEST (eq3-firmware-mod HA191): reuse the open link; connecting again forces
@@ -339,13 +318,13 @@ class BleakConnection:
             # The plain bleak client connects through the adapter of this device entry.
             client_class = cast(type[BleakClient], BleakClient.__bases__[0])
 
-        # The connection is retried here, the same way on every adapter.
+        # One attempt, as _async_connect makes the next one after the others had their turn.
         self._conn = await establish_connection(
             client_class=client_class,
             device=self._ble_device,
             name=self._name,
             disconnected_callback=lambda client: self._on_connection_event(),
-            max_attempts=CONNECT_ATTEMPTS,
+            max_attempts=1,
             # A saved GATT layout breaks the thermostat after a firmware update: always discover.
             use_services_cache=False,
         )
@@ -450,8 +429,8 @@ class BleakConnection:
             await self._async_sealed_write(conn, frame)
 
     def deadline(self, wait: float | None = None) -> float:
-        """Until when a request made now waits for a connection slot."""
-        return self._hass.loop.time() + (SLOT_TIMEOUT if wait is None else wait)
+        """Until when a request made now may wait for its connection."""
+        return self._hass.loop.time() + (CONNECT_TIMEOUT if wait is None else wait)
 
     async def async_make_request(self, value, deadline: float | None = None):
         """Write a GATT Command with callback - not utf-8.
@@ -505,7 +484,7 @@ class BleakConnection:
             await self._async_clear_gatt_cache()
 
     async def _async_make_request_once(self, value, deadline):
-        """One try. Only a missing connection slot is waited for (_async_connect)."""
+        """One try. Only the connect is tried again (_async_connect)."""
         try:
             await self.throw_if_terminating()
             conn = await self._async_connect(deadline)
