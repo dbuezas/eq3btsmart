@@ -495,8 +495,8 @@ class BleakConnection:
         except Exception as err:  # noqa: BLE001
             cleared = f"failed: {err}"
         _LOGGER.warning(
-            "[%s] the saved GATT layout of this thermostat is stale; cleared it (%s). "
-            "This request failed; the next one discovers the layout again",
+            "[%s] the saved GATT layout of this thermostat may be stale; cleared it (%s). "
+            "The next connection discovers the layout again",
             self._name,
             cleared,
         )

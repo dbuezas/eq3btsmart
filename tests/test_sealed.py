@@ -5,6 +5,7 @@ tests/sealed_fixture.json is a copy of eq3-custom-fw/webapp/src/device/sealed_fi
 import asyncio
 import json
 import pathlib
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -134,6 +135,8 @@ async def connect(hass, radio, key, required=True):
         MAC, "TRV", "AUTO", hass=hass, callback=replies.append,
         encryption_key=lambda: key and EncryptionKey(key, required),
     )
+    # Without these it asks Home Assistant about its adapters, and its Bluetooth is not set up here.
+    conn._proxy_lock, conn._slot_holders = nullcontext, set
 
     async def get_connection():
         conn._conn = radio
@@ -251,6 +254,8 @@ async def test_a_key_change_on_an_open_link_keeps_the_session(hass):
 
     radio.write_gatt_char = counting_write
 
+    conn._proxy_lock, conn._slot_holders = nullcontext, set  # as in connect()
+
     async def get_connection():
         conn._conn = radio
         return radio
@@ -322,3 +327,54 @@ async def test_an_unknown_command_gets_the_same_answer_and_is_not_refused(hass):
         await conn.async_make_request(b"\x16")
     assert radio.sent == [b"\x16"]
     conn.shutdown()
+
+
+# ---- a stale GATT layout (#164) --------------------------------------------------------------------
+
+# What an ESPHome proxy (ESP32-C3) answered with the layout of eQ-3's radio saved, for a thermostat
+# updated to the 2.02 radio. eQ-3's radio has the notify descriptor at 1072, that one does not.
+INVALID_HANDLE = "Bluetooth GATT Error address=00:1A:22:AA:BB:CC handle=1072 error=1 description=Invalid handle"
+
+
+@pytest.mark.parametrize("key", [None, KEY], ids=["no key", "the key of BTHome"])
+async def test_a_stale_layout_fails_one_request_and_heals(hass, key, caplog):
+    saved, failed = {"stale": True}, []
+
+    class Link(Answers):
+        """A connection through the proxy, which gives its saved layout until told to clear it."""
+
+        def __init__(self):
+            super().__init__(key, STATUS)
+            self.stale = saved["stale"]
+
+        def get_characteristic(self, uuid):
+            return None if self.stale and uuid == sealed.ENC_WRITE_UUID else uuid
+
+        async def start_notify(self, uuid, handler):
+            if self.stale:
+                raise Exception(INVALID_HANDLE)
+            await super().start_notify(uuid, handler)
+
+        async def clear_cache(self):
+            assert self.is_connected  # the proxy clears its copy only while connected
+            saved["stale"] = False
+            return True
+
+    conn, replies, _ = await connect(hass, None, key, required=False)
+    conn._missing_channel_cleared = True  # on eQ-3's radio, before the update
+
+    async def get_connection():
+        conn._conn = Link()
+        return conn._conn
+
+    with patch.object(conn, "async_get_connection", get_connection):
+        for _ in range(3):
+            try:
+                await conn.async_make_request(SET_TARGET)
+            except Exception as ex:  # noqa: BLE001
+                failed.append(str(ex))
+            await conn._async_drop_link()  # each request on its own connection
+    conn.shutdown()
+    assert failed == [INVALID_HANDLE]
+    assert replies == [STATUS] * 2
+    assert caplog.text.count("may be stale; cleared it (True)") == 1
