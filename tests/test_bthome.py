@@ -1512,7 +1512,7 @@ REFUSED = "refused the command"
     ("switch", "turn_on", {"entity_id": "switch.trv_away"}),
     ("number", "set_value", {"entity_id": "number.trv_comfort", "value": 22}),
     ("number", "set_value", {"entity_id": "number.trv_offset", "value": 1}),
-    ("number", "set_value", {"entity_id": "number.trv_window_open", "value": 10}),
+    ("number", "set_value", {"entity_id": "number.trv_window_open_temperature", "value": 10}),
     ("switch", "turn_off", {"entity_id": "switch.trv_window_auto_detect"}),
     (DOMAIN, "set_schedule", {"entity_id": "button.trv_fetch_schedule", "days": ["mon"], "target_temp_0": 17}),
 ])
@@ -1546,3 +1546,23 @@ async def test_the_valve_has_long_term_statistics(hass, valve):
     assert state.state == "50"
     assert state.attributes["state_class"] == "measurement"
     assert state.attributes["unit_of_measurement"] == "%"
+
+
+async def test_no_two_entities_share_a_name(hass, valve):
+    await setup_trv(hass, conf_debug_mode=True)
+    await broadcast(hass, flags())
+    entities = [e for e in er.async_get(hass).entities.values() if e.platform == DOMAIN]
+    names = [e.original_name for e in entities]
+    assert sorted(names, key=str) == sorted(set(names), key=str)
+
+
+@pytest.mark.parametrize(("old", "new"), [("Away", "Away Temperature"), ("Window Open", "Window Open Temperature")])
+async def test_a_renamed_entity_keeps_its_ids(hass, valve, old, new):
+    """An installation from before the rename: same unique id, same entity id (#162)."""
+    registry = er.async_get(hass)
+    unique_id = f"{MAC.lower()}_{old}"
+    before = registry.async_get_or_create("number", DOMAIN, unique_id, suggested_object_id="mine", original_name=old)
+    await setup_trv(hass)
+    after = registry.async_get(before.entity_id)
+    assert (after.entity_id, after.unique_id, after.original_name) == ("number.mine", unique_id, new)
+    assert hass.states.get("number.mine").state != "unavailable"
