@@ -1537,3 +1537,12 @@ async def test_the_schedule_card_says_that_the_week_was_refused(hass, valve, has
     })
     error = (await client.receive_json())["error"]
     assert error["code"] == "refused" and REFUSED in error["message"]
+
+
+async def test_the_valve_has_long_term_statistics(hass, valve):
+    """On eQ-3's firmware nothing else keeps its history (#161)."""
+    await setup_trv(hass, bthome=False)
+    state = hass.states.get("sensor.trv_valve")
+    assert state.state == "50"
+    assert state.attributes["state_class"] == "measurement"
+    assert state.attributes["unit_of_measurement"] == "%"
