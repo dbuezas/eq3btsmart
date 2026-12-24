@@ -36,6 +36,7 @@ into `/config/custom_components/dbuezas_eq3btsmart`, and restart Home Assistant.
 | [Screen card](#the-screen-card): the screen, live, with its buttons | | ✓ |
 | [Settings on the device page](#settings-and-events) | | ✓ |
 | [Buttons and wheel as events](#settings-and-events), for automations | | ✓ |
+| Open and close the window from an automation, with the "Window Manual Open" switch | | from 2.03 |
 | [Text on the screen](#actions) | | ✓ |
 | [Encrypted commands with no pairing PIN](#the-encryption-key) | | ✓ |
 
@@ -125,10 +126,44 @@ in its web app, and the buttons and the wheel as event entities, for automations
 </p>
 
 - **Settings:** boost duration and valve opening, display contrast, idle screens and how long each
-  shows, the top bar, descaling, window auto-detect, broadcast interval, ask for a pairing PIN,
+  shows, the top bar, descaling, broadcast interval, ask for a pairing PIN,
   and the Bluetooth name. **Find me** plays a short tune on the valve motor.
+- **Open window:** see [below](#open-window).
 - **Events:** Boost, Mode and Comfort button (`press`, `long_press`, `hold_press`) and Wheel
   (`rotate_left`, `rotate_right`, with its `steps`).
+
+### Open window
+
+While a window is open, the thermostat heats only to the Window Open Temperature.
+
+- **Window Auto-Detect:** the thermostat detects an open window by itself, from a fast temperature drop.
+- **Window Manual Open:** opens and closes the window from Home Assistant, for example with an external
+  window sensor. It also shows a window that the thermostat detected, and turning it off closes that one too.
+  It needs firmware 2.03 or newer: after the firmware update, reload the integration.
+- **Window Open Timeout:** the thermostat closes the window after this time, however it was opened. At 0,
+  a window opened with the switch stays open until the switch is turned off, and the automatic
+  detection does not work.
+
+With an external window sensor, use an automation like the one below, and set the timeout to 30 minutes
+or so. Avoid 0: if the command that closes the window does not arrive, the room stays cold until someone
+notices. With a timeout, the thermostat goes back to heating by itself, also if the window is still open.
+
+```yaml
+mode: queued  # else a window closed while the thermostat is still being told that it opened is missed
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.living_window
+    to: ["on", "off"]
+  - trigger: state  # it may have missed a change while it was out of reach
+    entity_id: switch.living_thermostat_window_manual_open
+    from: unavailable
+conditions:
+  - "{{ states('binary_sensor.living_window') in ['on', 'off'] }}"
+actions:
+  - action: switch.turn_{{ states('binary_sensor.living_window') }}
+    target:
+      entity_id: switch.living_thermostat_window_manual_open
+```
 
 ## Actions
 

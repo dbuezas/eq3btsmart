@@ -1,4 +1,5 @@
 from .const import CONF_DEBUG_MODE, DOMAIN
+from datetime import timedelta
 import logging
 
 import voluptuous as vol
@@ -41,6 +42,10 @@ async def async_setup_entry(
     ]
     async_add_entities(new_devices)
     async_add_on_custom_firmware(config_entry, eq3, async_add_entities, lambda: setting_switches(eq3))
+    async_add_on_custom_firmware(
+        config_entry, eq3, async_add_entities, lambda: [WindowManualOpen(eq3)],
+        when=lambda: eq3.window_command_answers,
+    )
     if debug_mode:
         new_devices = [ConnectionSwitch(eq3)]
         async_add_entities(new_devices)
@@ -109,6 +114,28 @@ class BoostSwitch(Base):
     @property
     def is_on(self):
         return self._thermostat.boost
+
+
+class WindowManualOpen(Base):
+    """Open or close the window from outside, as with an external sensor (#172).
+
+    Only from firmware 2.03 on: it is the first that answers this command, so that a lost one shows.
+    """
+
+    def __init__(self, _thermostat: Thermostat):
+        super().__init__(_thermostat)
+        self._attr_name = "Window Manual Open"
+        self._attr_icon = "mdi:window-open-variant"
+
+    async def async_turn_on(self):
+        await self._thermostat.async_set_window_open(True)
+
+    async def async_turn_off(self):
+        await self._thermostat.async_set_window_open(False)
+
+    @property
+    def is_on(self):
+        return self._thermostat.window_open
 
 
 class ConnectionSwitch(Base):
@@ -187,6 +214,30 @@ class SettingFlag(SettingSwitch):
         await self._send(self._thermostat.async_change_settings(**{self._field: on}))
 
 
+class WindowAutoDetect(SettingFlag):
+    """The thermostat's own detection of an open window. With the Window Open Timeout at 0 it never
+    detects one, whatever this setting says, so it shows as off."""
+
+    def __init__(self, thermostat: Thermostat) -> None:
+        super().__init__(thermostat, "Window Auto-Detect", "window_autodetect")
+        # From before the rename: with another unique id, Home Assistant would add a second entity.
+        self._attr_unique_id = format_mac(thermostat.mac) + "_Window auto-detect"
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._value() and self._thermostat.window_open_time != timedelta(0)
+
+    async def _set(self, on: bool) -> None:
+        if on:
+            await self._thermostat.async_read_status()  # the timeout may have been changed elsewhere
+            if self._thermostat.window_open_time == timedelta(0):
+                raise HomeAssistantError(
+                    "The thermostat does not detect open windows while the Window Open Timeout is 0. "
+                    "Set the timeout first."
+                )
+        await super()._set(on)
+
+
 class PinGate(SettingSwitch):
     """Ask for the pairing PIN before anything can be read or written (cmd 1D 02).
 
@@ -224,7 +275,7 @@ def setting_switches(eq3: Thermostat) -> list:
         IdleScreen(eq3, "room temperature", cfg.SCREEN_ROOM),
         IdleScreen(eq3, "clock", cfg.SCREEN_CLOCK),
         IdleScreen(eq3, "valve", cfg.SCREEN_VALVE),
-        SettingFlag(eq3, "Window auto-detect", "window_autodetect"),
+        WindowAutoDetect(eq3),
         SettingFlag(eq3, "Skip descaling on low battery", "descale_battery_skip"),
         PinGate(eq3),
     ]
