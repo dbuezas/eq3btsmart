@@ -38,8 +38,8 @@ def numbers(room, target, valve):
     return b"\x40" + temps + b"\x0c\x49\x0b\x2f" + bytes([valve])
 
 
-def flags(mode=1, boost=0, unlocked=0):
-    return bytes([0x40, 9, mode, 0x0F, boost, 0x15, 0, 0x19, 0, 0x1F, unlocked, 0x2D, 0])
+def flags(mode=1, boost=0, unlocked=0, battery=0, window=0):
+    return bytes([0x40, 9, mode, 0x0F, boost, 0x15, battery, 0x19, 0, 0x1F, unlocked, 0x2D, window])
 
 
 class Valve:
@@ -672,6 +672,28 @@ async def test_preset_none_ends_boost_and_away(hass, valve):
     await call(hass, "set_preset_mode", preset_mode="none")
     assert [c[0] for c in valve.commands[commands:]] == [0x45]  # boost off
     assert valve.commands[-1] == bytes([0x45, 0x00])
+
+
+async def test_an_open_window_and_a_low_battery_do_not_hide_the_preset(hass, valve):
+    """They are not presets, and hid a running boost. They have their own binary sensors."""
+    await setup_trv(hass)
+    for sent, preset in ({"mode": 0, "boost": 1}, "boost"), ({"mode": 2}, "away"):
+        await broadcast(hass, flags(window=1, battery=1, **sent))
+        attributes = hass.states.get(CLIMATE).attributes
+        assert attributes["preset_mode"] == preset
+        assert attributes["preset_mode"] in attributes["preset_modes"]
+        assert hass.states.get("binary_sensor.trv_window_open").state == "on"
+        assert hass.states.get("binary_sensor.trv_battery").state == "on"
+
+
+async def test_the_window_temperature_is_not_a_preset(hass, valve):
+    """Set equal to the eco temperature, it must not read as eco."""
+    await setup_trv(hass)
+    eco = float(hass.states.get("number.trv_eco").state)
+    await broadcast(hass, numbers(20, eco, 0), flags())
+    assert hass.states.get(CLIMATE).attributes["preset_mode"] == "eco"
+    await broadcast(hass, flags(window=1))
+    assert hass.states.get(CLIMATE).attributes["preset_mode"] == "none"
 
 
 async def test_turn_off_and_on(hass, valve):
