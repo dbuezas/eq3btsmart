@@ -271,15 +271,14 @@ class EQ3Climate(EQ3Entity, ClimateEntity):
     def preset_mode(self):
         """Return the current preset mode, e.g., home, away, temp.
         Requires SUPPORT_PRESET_MODE.
+        Only one of preset_modes: an open window and a low battery have their own binary sensors.
         """
-        if self._thermostat.window_open:
-            return "Window"
         if self._thermostat.boost:
             return Preset.BOOST
-        if self._thermostat.low_battery:
-            return "Low Battery"
         if self._thermostat.away:
             return Preset.AWAY
+        if self._thermostat.window_open:
+            return PRESET_NONE  # the target is the window's: equal to eco, it is still not eco
         if self._thermostat.target_temperature == self._thermostat.eco_temperature:
             return Preset.ECO
         if self._thermostat.target_temperature == self._thermostat.comfort_temperature:
