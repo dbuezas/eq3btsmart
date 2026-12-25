@@ -11,6 +11,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Handles in linux and BTProxy are off by 1. Using UUIDs instead for consistency
+PROP_WRITE_UUID = "3fa4585a-ce4a-3bad-db4b-b8df8179ea09"
+PROP_NTFY_UUID = "d0e8434d-cd29-0996-af41-6c90f4e0eb2a"
+
 TAGGED = 0x01  # first byte of the thermostat chip's answer to a 2.0x command
 
 READ_SETTINGS = 0x16

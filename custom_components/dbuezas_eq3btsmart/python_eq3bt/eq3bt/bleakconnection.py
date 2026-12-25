@@ -6,7 +6,7 @@ asyncio functions to synchronous architecture of python-eq3bt.
 import asyncio
 import logging
 import weakref
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 
 from bleak import BleakClient
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -29,6 +29,7 @@ from bleak.backends.device import BLEDevice
 from cryptography.exceptions import InvalidTag
 
 from . import sealed
+from .settings import PROP_NTFY_UUID, PROP_WRITE_UUID
 
 REQUEST_TIMEOUT = 5
 CONNECT_ATTEMPTS = 2
@@ -39,18 +40,18 @@ IDLE_DISCONNECT = 5
 # How long a request waits for its turn and for a connection slot, from when it was made.
 CONNECT_TIMEOUT = 120
 TURN_TIMEOUT = 25  # one connect: bleak_retry_connector gives it 20 s, but tries some errors 9 times
+RECONNECT_TIMEOUT = 300  # during a firmware update
+TURN_LIMIT = 1800  # an update that waits for its turn gives up when none has started or ended for so long
 SLOT_RETRY = 1  # seconds until it looks for a free connection slot again
 BURST_GAP = 0.5  # a link idle for less may get the next request of a burst: not closed for its slot
+UPDATE_START = f"{DOMAIN}_update_start"  # in hass.data: a lock
+UPDATE_MOVED = f"{DOMAIN}_update_moved"  # in hass.data: when an update last started or ended
 PROXY_LOCKS = f"{DOMAIN}_proxy_locks"  # in hass.data: the source of a proxy -> its lock
 # A request refused with one of these right after a connect means the client wrote a handle the
 # thermostat no longer has: the attribute table BlueZ (or an ESPHome proxy, in its flash) saved before
 # the thermostat's firmware changed. That request fails; the saved table is cleared, so the next
 # request discovers the layout again.
 STALE_LAYOUT_ERRORS = ("Invalid handle", "Illegal parameter", "ATT error: 0x01")
-
-# Handles in linux and BTProxy are off by 1. Using UUIDs instead for consistency
-PROP_WRITE_UUID = "3fa4585a-ce4a-3bad-db4b-b8df8179ea09"
-PROP_NTFY_UUID = "d0e8434d-cd29-0996-af41-6c90f4e0eb2a"
 
 # The commands a thermostat refuses, with this answer, while its clock is not set, while it measures
 # the valve and on a fault screen (PROTOCOL.md 4). It is also the answer to a command that the firmware
@@ -116,6 +117,8 @@ class BleakConnection:
         self._notify_event = asyncio.Event()
         self._refused = False  # a refusal came since the last command was sent
         self._terminate_event = asyncio.Event()
+        self._has_place = False  # its update gets its slot back before a new one may take it
+        self._updating = False  # its firmware is being updated: see async_own_links
         self.rssi = None
         self._lock = asyncio.Lock()
         self._conn: BleakClient | None = None
@@ -449,6 +452,95 @@ class BleakConnection:
         for frame in sealed.seal(key, self._session, self._seq, bytes(value)):
             await self._async_sealed_write(conn, frame)
 
+    @property
+    def updating(self) -> bool:
+        return self._updating
+
+    def raise_if_updating(self) -> None:
+        if self._updating:
+            raise HomeAssistantError(f"{self._name}: its firmware is being updated. Try again afterwards")
+
+    @asynccontextmanager
+    async def async_own_links(self):
+        """For a firmware update: gives a function that opens a new link. Other requests fail at once."""
+        self.raise_if_updating()
+        self._updating = True
+
+        async def connect() -> BleakClient:
+            await self._async_drop_link()
+            if self._has_place:
+                await self._async_wait_until_back()
+            await self.throw_if_terminating()
+            await self._async_connect(self.deadline(RECONNECT_TIMEOUT if self._has_place else None))
+            self._has_place = True
+            return self._conn
+
+        try:
+            async with self._lock:
+                self._cancel_idle()
+                try:
+                    yield connect
+                finally:
+                    await self._async_drop_link()
+        finally:
+            self._updating = self._has_place = False
+            self._hass.data[UPDATE_MOVED] = self._hass.loop.time()
+
+    async def _async_wait_until_back(self) -> None:
+        """After a restart or a broken link no adapter may see it for a while, and a connect fails at once."""
+        end = self.deadline(RECONNECT_TIMEOUT)
+        while not self._scanner_devices() and self._hass.loop.time() < end and not self._terminate_event.is_set():
+            await asyncio.sleep(SLOT_RETRY)
+
+    @asynccontextmanager
+    async def async_turn_to_update(self):
+        """Left once the first link is up: as many updates at once as there are connection slots.
+
+        The link ends when the Bluetooth chip restarts, or breaks. An update that has to link again goes
+        before the new ones: until then its thermostat may not heat. While it waits here, the thermostat
+        takes other commands.
+        """
+        asked = self._hass.loop.time()
+        async with self._hass.data.setdefault(UPDATE_START, asyncio.Lock()):
+            while True:
+                await self.throw_if_terminating()
+                left = max(asked, self._hass.data.get(UPDATE_MOVED, 0)) + TURN_LIMIT - self._hass.loop.time()
+                if left <= 0:
+                    raise HomeAssistantError(f"{self._name}: no free Bluetooth connection. Nothing was changed")
+                try:
+                    async with asyncio.timeout(min(left, 60)):  # then look again whether another one ended
+                        await self._async_wait_for_slot()
+                except TimeoutError:
+                    continue
+                if not any(conn._has_place and not conn.is_connected for conn in self._all):
+                    break
+                await asyncio.sleep(SLOT_RETRY)
+            self._hass.data[UPDATE_MOVED] = self._hass.loop.time()
+            yield
+
+    async def async_own_request(self, value) -> None:
+        """A command inside async_own_links, on its link if that is still up."""
+        if await self._async_make_request_once(value, self.deadline()):
+            raise CommandRefused(self._name)
+
+    async def async_read(self, uuid: str) -> bytes:
+        """Read a characteristic."""
+        self.raise_if_updating()
+        async with self._lock:
+            self._cancel_idle()
+            try:
+                await self.throw_if_terminating()
+                conn = await self._async_connect(self.deadline())
+                await self.throw_if_terminating()  # unloaded meanwhile: nothing would close the link
+                async with asyncio.timeout(REQUEST_TIMEOUT):
+                    return bytes(await conn.read_gatt_char(uuid))
+            except Exception:
+                await self._async_drop_link()  # it may be half-working, as in _async_make_request_once
+                raise
+            finally:
+                if not self._terminate_event.is_set():
+                    self._arm_idle()
+
     def deadline(self, wait: float | None = None) -> float:
         """Until when a request made now may wait for its connection."""
         return self._hass.loop.time() + (CONNECT_TIMEOUT if wait is None else wait)
@@ -463,6 +555,7 @@ class BleakConnection:
         Raises CommandRefused if the thermostat refuses it. A status push could end the request before
         a refusal comes, but in the states where it refuses the thermostat pushes nothing.
         """
+        self.raise_if_updating()
         if deadline is None:
             deadline = self.deadline()
         async with self._lock:  # only one concurrent request per thermostat
@@ -477,6 +570,12 @@ class BleakConnection:
                 if not self._terminate_event.is_set():
                     self._arm_idle()
                 self._on_connection_event()
+
+    async def async_clear_stale_layout(self, error: Exception) -> bool:
+        """Whether the error came from a saved GATT layout, which is then cleared."""
+        if stale := any(s in str(error) for s in STALE_LAYOUT_ERRORS):
+            await self._async_clear_gatt_cache()
+        return stale
 
     async def _async_clear_gatt_cache(self):
         """Forget the saved attribute table, on the live link where possible.

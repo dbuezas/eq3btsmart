@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from .python_eq3bt.eq3bt.eq3btsmart import Thermostat
+from .python_eq3bt.eq3bt.eq3btsmart import BROKE_OFF, PIN_OFF, Thermostat
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
@@ -36,6 +37,7 @@ PLATFORMS = [
     Platform.NUMBER,
     Platform.SELECT,
     Platform.TEXT,
+    Platform.UPDATE,
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -143,11 +145,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # This is called when an entry/configured device is to be removed. The class
     # needs to unload itself, and remove callbacks. See the classes for further
     # details
+    await hass.data[DOMAIN][entry.entry_id].async_wait_for_update()  # cut short, it would not heat
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         thermostat = hass.data[DOMAIN].pop(entry.entry_id)
         thermostat.shutdown()
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    for note in PIN_OFF, BROKE_OFF:
+        ir.async_delete_issue(hass, DOMAIN, f"{note}_{format_mac(entry.data['mac'])}")
 
 
 async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
