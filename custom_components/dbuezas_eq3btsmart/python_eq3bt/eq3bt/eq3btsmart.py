@@ -19,6 +19,7 @@ from enum import IntEnum
 from construct import Byte
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from . import settings as cfg
 from . import week as week_codec
 from .settings import Access, Name, Settings
@@ -35,6 +36,7 @@ PROP_OFFSET = 0x13
 PROP_WINDOW_OPEN_CONFIG = 0x14
 PROP_SCHEDULE_QUERY = 0x20
 PROP_SCHEDULE_RETURN = 0x21
+PROP_WINDOW_OPEN = 0x30
 
 PROP_MODE_WRITE = 0x40
 PROP_TEMPERATURE_WRITE = 0x41
@@ -55,6 +57,29 @@ EQ3BT_MAX_OFFSET = 3.5
 UI_RUNNING = 4  # ui state of a status: any other is a start-up phase or a fault screen
 RADIO_SILENCES = 3  # scans in a row without the radio's answer before it is taken for eQ-3's
 REPLY_TIMEOUT = 5  # seconds for a command's own answer, after the request itself
+
+
+class NoAnswer(HomeAssistantError, TimeoutError):
+    """A HomeAssistantError, so that an automation can go on after it (continue_on_error)."""
+
+
+def _status_query() -> bytes:
+    """The status read, which also sets the clock."""
+    time = datetime.now()
+    return struct.pack(
+        "BBBBBBB",
+        PROP_INFO_QUERY,
+        time.year % 100,
+        time.month,
+        time.day,
+        time.hour,
+        time.minute,
+        time.second,
+    )
+
+
+def _is_status_reply(data) -> bool:
+    return data[0] == PROP_INFO_RETURN and data[1] == 1
 
 
 def _is_info_reply(data) -> bool:
@@ -233,7 +258,7 @@ class Thermostat:
         """Handle Callback from a Bluetooth (GATT) request."""
         _LOGGER.debug("[%s] Received notification from the device.", self.name)
         updated = True
-        if data[0] == PROP_INFO_RETURN and data[1] == 1:
+        if _is_status_reply(data):
             _LOGGER.debug("[%s] Got status: %s", self.name, codecs.encode(data, "hex"))
             status = Status.parse(data)
             assert status
@@ -305,21 +330,7 @@ class Thermostat:
     async def async_update(self):
         """Update the data from the thermostat. Always sets the current time."""
         _LOGGER.debug("[%s] Querying the device..", self.name)
-
-        def query() -> bytes:
-            time = datetime.now()
-            return struct.pack(
-                "BBBBBBB",
-                PROP_INFO_QUERY,
-                time.year % 100,
-                time.month,
-                time.day,
-                time.hour,
-                time.minute,
-                time.second,
-            )
-
-        await self._conn.async_make_request(query)
+        await self._conn.async_make_request(_status_query)
 
     async def async_query_schedule(self, day):
         _LOGGER.debug("[%s] Querying schedule..", self.name)
@@ -497,6 +508,21 @@ class Thermostat:
         (detected by sudden drop of temperature)"""
         return self._latest("window_open", lambda status: status.mode.WINDOW)
 
+    @property
+    def window_command_answers(self) -> bool:
+        """Before 2.03 a lost command to open or close the window looked like one that worked."""
+        return self._device_data is not None and self._device_data.version >= 203
+
+    async def async_set_window_open(self, window_open: bool):
+        """Tell the thermostat that a window was opened or closed, as an external sensor sees it."""
+        _LOGGER.debug("[%s] Setting window open: %s", self.name, window_open)
+        async with self._exclusive():
+            await self._async_ask(
+                struct.pack("BB", PROP_WINDOW_OPEN, window_open),
+                # Not a status push from just before the command, which still has the old state.
+                lambda d: _is_status_reply(d) and bool(Status.parse(d).mode.WINDOW) == window_open,
+            )
+
     async def async_window_open_config(self, temperature, duration):
         """Configures the window open behavior. The duration is specified in
         5 minute increments."""
@@ -642,8 +668,15 @@ class Thermostat:
             finally:
                 self._deadline = None
 
-    async def _async_ask(self, command: bytes, match) -> bytes:
-        """Send a command and return the notification that answers it; raise if none comes."""
+    async def async_read_status(self) -> None:
+        """As async_update, but returns only once the status itself has come."""
+        async with self._exclusive():
+            await self._async_ask(_status_query, _is_status_reply)
+
+    async def _async_ask(self, command, match) -> bytes:
+        """Send a command and return the notification that answers it; raise if none comes.
+
+        command: bytes, or a function that gives them, as for async_make_request."""
         future = asyncio.get_running_loop().create_future()
         waiter = (match, future)
         self._waiters.append(waiter)
@@ -651,7 +684,8 @@ class Thermostat:
             await self._conn.async_make_request(command, self._deadline)
             return await asyncio.wait_for(future, REPLY_TIMEOUT)
         except TimeoutError as err:
-            raise TimeoutError(f"no answer to {command[:1].hex()}") from err
+            sent = command() if callable(command) else command
+            raise NoAnswer(f"{self.name}: no answer to command {sent[:1].hex()}") from err
         finally:
             self._waiters.remove(waiter)
 

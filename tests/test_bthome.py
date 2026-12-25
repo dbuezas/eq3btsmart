@@ -54,19 +54,22 @@ class Valve:
 
     def __init__(self):
         self.commands = []
-        self.version = 0xCA  # 202, the 2.0x firmware; 148 is eQ-3's
+        self.version = 0xCB  # 203, the 2.0x firmware; 148 is eQ-3's
         # The 0x16 reply after 01 16, in PROTOCOL.md's order: comfort, eco, offset, window temp and
         # time, boost minutes and percent, screen mask and seconds, contrast, autodetect, descaling.
         self.settings = bytearray([42, 34, 7, 24, 3, 5, 80, 0x0F, 3, 4, 1, 0, 0])
+        self.window_time = 3  # the Window Open Timeout, in 5 minutes
         self.adv_interval = 2
         self.access_flags = 0b01  # broadcast on, no PIN gate
         self.name = b"TRV"
         self.key_in_force = False
         self.refuses = False  # it answers 02 80 to the REFUSABLE commands
+        self.lose = 0  # so many window commands get lost on their way
         self.refuse = set()  # command ids answered 01 <id> FF
         self.name_result = 0
         self.radio = True  # False: the radio is still eQ-3's and drops 51 and 5B
         self.push_first = False
+        self.frame_first = False  # a screen frame comes before the status, as with the screen card open
         self.screen = bytes(range(13))
         # 17 °C until 06:00, 21 °C until 22:00, then 17 °C, every day (day 0 is Saturday).
         self.days = {d: bytes([34, 36, 42, 132] + [34, 144] * 5) for d in range(7)}
@@ -92,12 +95,25 @@ class Valve:
                 return
             connection._callback(bytearray(reply))
             return
+        if value[0] == 0x30 and self.lose:  # no answer either way
+            self.lose -= 1
+            return
+        if value[0] == 0x30:
+            if self.push_first:  # the push from just before the command
+                connection._callback(bytearray(self.status()))
+            self.mode = self.mode | 0x10 if value[1] else self.mode & ~0x10
+        if value[0] == 0x14:
+            self.window_time = value[2]
         if value[0] == 0x41 or (value[0] == 0x40 and value[1] & 0x40):
             self.target = (value[1] & 0x3F) / 2
+        if self.frame_first:
+            connection._callback(bytearray([1, 0x23, *self.screen]))
+            asyncio.get_running_loop().call_later(0.01, connection._callback, bytearray(self.status()))
+            return
         connection._callback(bytearray(self.status()))
 
     def status(self):
-        return [2, 1, self.mode, 50, self.ui_state, int(self.target * 2), *self.away, 24, 3, 42, 34, 7]
+        return [2, 1, self.mode, 50, self.ui_state, int(self.target * 2), *self.away, 24, self.window_time, 42, 34, 7]
 
     def answer(self, value):
         """The answers of the commands that do not answer with a status, as the firmware sends them."""
@@ -486,7 +502,7 @@ async def test_firmware_version_on_the_device(hass, valve, caplog):
     )
     entry = await setup_trv(hass, bthome=False)
     device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
-    assert [d.sw_version for d in device] == ["202"]
+    assert [d.sw_version for d in device] == ["203"]
     assert "deprecated" not in caplog.text
 
 
@@ -832,7 +848,7 @@ async def test_a_padded_answer_is_not_taken_for_the_version(hass, valve):
     await setup_trv(hass)
     await set_entity(hass, "number", "set_value", "number.trv_display_contrast", value=6)
     thermostat = hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))]
-    assert thermostat.firmware_version == "202"  # 01 1A 00 00 ... is an answer, not a version
+    assert thermostat.firmware_version == "203"  # 01 1A 00 00 ... is an answer, not a version
 
 
 async def test_changing_one_value_of_a_pair_keeps_the_other(hass, valve):
@@ -1204,7 +1220,7 @@ async def test_the_card_is_unknown_to_the_screen_of_eq3_firmware(hass, valve):
     updates = []
     thermostat.register_update_callback(lambda: updates.append(1))
     thermostat._conn._callback(bytearray(b"\x01\x23\x00\x00" + b"1" * 11))
-    assert thermostat.firmware_version == "202"
+    assert thermostat.firmware_version == "203"
     assert thermostat.screen == b"\x00\x00" + b"1" * 11
     assert updates == []
 
@@ -1532,6 +1548,7 @@ REFUSED = "refused the command"
     ("climate", "set_preset_mode", {"entity_id": CLIMATE, "preset_mode": "boost"}),
     ("lock", "unlock", {"entity_id": "lock.trv_locked"}),
     ("switch", "turn_on", {"entity_id": "switch.trv_away"}),
+    ("switch", "turn_on", {"entity_id": "switch.trv_window_manual_open"}),
     ("number", "set_value", {"entity_id": "number.trv_comfort", "value": 22}),
     ("number", "set_value", {"entity_id": "number.trv_offset", "value": 1}),
     ("number", "set_value", {"entity_id": "number.trv_window_open_temperature", "value": 10}),
@@ -1570,6 +1587,77 @@ async def test_the_valve_has_long_term_statistics(hass, valve):
     assert state.attributes["unit_of_measurement"] == "%"
 
 
+async def test_window_manual_open_opens_and_closes_the_window(hass, valve):
+    """For an external window sensor (#172)."""
+    await setup_trv(hass)
+    window = "switch.trv_window_manual_open"
+    for service, command, state in ("turn_on", b"\x30\x01", "on"), ("turn_off", b"\x30\x00", "off"):
+        sent = len(valve.commands)
+        await hass.services.async_call("switch", service, {"entity_id": window}, blocking=True)
+        await hass.async_block_till_done()
+        assert valve.commands[sent:] == [command]
+        assert hass.states.get(window).state == state
+        assert hass.states.get("binary_sensor.trv_window_open").state == state
+    await broadcast(hass, flags(window=1))  # detected by the thermostat itself
+    assert hass.states.get(window).state == "on"
+    await broadcast(hass, flags())  # its own timeout
+    assert hass.states.get(window).state == "off"
+
+
+async def test_a_lost_window_command_is_an_error(hass, valve, monkeypatch):
+    monkeypatch.setattr("custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt.eq3btsmart.REPLY_TIMEOUT", 0.05)
+    await setup_trv(hass)
+    window = "switch.trv_window_manual_open"
+    valve.lose = 1
+    with pytest.raises(HomeAssistantError, match="TRV: no answer to command 30"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": window}, blocking=True)
+    assert hass.states.get(window).state == "off"
+
+
+@pytest.mark.parametrize("before", ["push_first", "frame_first"])
+async def test_the_window_command_waits_for_its_own_answer(hass, valve, before):
+    """Not for a status push with the old state, nor for a frame of the screen card."""
+    await setup_trv(hass)
+    setattr(valve, before, True)
+    window = "switch.trv_window_manual_open"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": window}, blocking=True)
+    assert hass.states.get(window).state == "on"
+
+
+@pytest.mark.parametrize("version", [148, 202])
+async def test_no_window_manual_open_before_203(hass, valve, version):
+    valve.version = version
+    await setup_trv(hass, bthome=version >= 200)
+    assert hass.states.get("switch.trv_boost") is not None
+    assert (hass.states.get("switch.trv_window_auto_detect") is not None) == (version >= 200)
+    assert hass.states.get("switch.trv_window_manual_open") is None
+
+
+async def test_window_auto_detect_needs_a_timeout(hass, valve):
+    """With the timeout at 0 the firmware never detects a window, whatever the setting says."""
+    await setup_trv(hass)
+    detect, timeout = "switch.trv_window_auto_detect", "number.trv_window_open_timeout"
+
+    async def set_timeout(minutes):
+        data = {"entity_id": timeout, "value": minutes}
+        await hass.services.async_call("number", "set_value", data, blocking=True)
+        await hass.async_block_till_done()
+
+    assert hass.states.get(detect).state == "on"
+    await set_timeout(0)
+    assert hass.states.get(detect).state == "off"
+    with pytest.raises(HomeAssistantError, match="Set the timeout first"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": detect}, blocking=True)
+    await set_timeout(15)
+    assert hass.states.get(detect).state == "on"  # the setting itself was never changed
+    valve.settings[10] = 0
+    valve.window_time = 0
+    await hass.services.async_call("number", "set_value", {"entity_id": timeout, "value": 10}, blocking=True)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": detect}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(detect).state == "on" and valve.settings[10] == 1
+
+
 async def test_no_two_entities_share_a_name(hass, valve):
     await setup_trv(hass, conf_debug_mode=True)
     await broadcast(hass, flags())
@@ -1578,13 +1666,17 @@ async def test_no_two_entities_share_a_name(hass, valve):
     assert sorted(names, key=str) == sorted(set(names), key=str)
 
 
-@pytest.mark.parametrize(("old", "new"), [("Away", "Away Temperature"), ("Window Open", "Window Open Temperature")])
-async def test_a_renamed_entity_keeps_its_ids(hass, valve, old, new):
+@pytest.mark.parametrize(("domain", "old", "new"), [
+    ("number", "Away", "Away Temperature"),
+    ("number", "Window Open", "Window Open Temperature"),
+    ("switch", "Window auto-detect", "Window Auto-Detect"),
+])
+async def test_a_renamed_entity_keeps_its_ids(hass, valve, domain, old, new):
     """An installation from before the rename: same unique id, same entity id (#162)."""
     registry = er.async_get(hass)
     unique_id = f"{MAC.lower()}_{old}"
-    before = registry.async_get_or_create("number", DOMAIN, unique_id, suggested_object_id="mine", original_name=old)
+    before = registry.async_get_or_create(domain, DOMAIN, unique_id, suggested_object_id="mine", original_name=old)
     await setup_trv(hass)
     after = registry.async_get(before.entity_id)
-    assert (after.entity_id, after.unique_id, after.original_name) == ("number.mine", unique_id, new)
-    assert hass.states.get("number.mine").state != "unavailable"
+    assert (after.entity_id, after.unique_id, after.original_name) == (f"{domain}.mine", unique_id, new)
+    assert hass.states.get(f"{domain}.mine").state != "unavailable"

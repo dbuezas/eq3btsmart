@@ -11,7 +11,7 @@ from .python_eq3bt.eq3bt.eq3btsmart import (
     EQ3BT_MIN_TEMP,
     Thermostat,
 )
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.components.number import NumberEntity, NumberMode, RestoreNumber
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
@@ -115,6 +115,7 @@ class OffsetTemperature(Base):
 
 class WindowOpenTemperature(Base):
     _old_name = "Window Open"  # as the binary sensor
+    _attr_entity_category = EntityCategory.CONFIG  # next to the Window Auto-Detect switch
 
     def __init__(self, _thermostat: Thermostat):
         super().__init__(_thermostat)
@@ -132,6 +133,8 @@ class WindowOpenTemperature(Base):
 
 
 class WindowOpenTimeout(EQ3Entity, NumberEntity):
+    _attr_entity_category = EntityCategory.CONFIG
+
     def __init__(self, _thermostat: Thermostat):
         self._thermostat = _thermostat
         self._attr_has_entity_name = True
