@@ -37,6 +37,7 @@ into `/config/custom_components/dbuezas_eq3btsmart`, and restart Home Assistant.
 | [Settings on the device page](#settings-and-events) | | ✓ |
 | [Buttons and wheel as events](#settings-and-events), for automations | | ✓ |
 | Open and close the window from an automation, with the "Window Manual Open" switch | | from 2.03 |
+| [Firmware updates](#firmware-updates) | | ✓ |
 | [Text on the screen](#actions) | | ✓ |
 | [Encrypted commands with no pairing PIN](#the-encryption-key) | | ✓ |
 
@@ -139,7 +140,7 @@ While a window is open, the thermostat heats only to the Window Open Temperature
 - **Window Auto-Detect:** the thermostat detects an open window by itself, from a fast temperature drop.
 - **Window Manual Open:** opens and closes the window from Home Assistant, for example with an external
   window sensor. It also shows a window that the thermostat detected, and turning it off closes that one too.
-  It needs firmware 2.03 or newer: after the firmware update, reload the integration.
+  It needs firmware 2.03 or newer.
 - **Window Open Timeout:** the thermostat closes the window after this time, however it was opened. At 0,
   a window opened with the switch stays open until the switch is turned off, and the automatic
   detection does not work.
@@ -164,6 +165,22 @@ actions:
     target:
       entity_id: switch.living_thermostat_window_manual_open
 ```
+
+### Firmware updates
+
+Home Assistant shows when there is a new version of the 2.0x firmware, and installs it on both chips of the
+thermostat. It looks for it twice a day in the
+[releases of eq3-custom-fw](https://github.com/dbuezas/eq3-custom-fw/releases).
+
+- An update takes some minutes, and other commands fail meanwhile. Afterwards the integration sets the clock,
+  and the thermostat measures the valve before it heats again.
+- Several thermostats are updated at once, as many as there are free Bluetooth connections.
+- If it breaks off, it starts again by itself, up to 3 tries in all. If that does not help, leave the batteries in and
+  install again. The display may show `UPD` until then, and the thermostat does not heat.
+- If "Ask for a pairing PIN" is on, it is turned off for the update and on again at the end. If that fails,
+  a repair says so.
+- To change from eQ-3's firmware to the 2.0x one, or back, use the
+  [web page](https://dbuezas.github.io/eq3-custom-fw/).
 
 ## Actions
 

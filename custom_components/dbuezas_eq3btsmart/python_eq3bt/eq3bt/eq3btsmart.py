@@ -11,7 +11,7 @@ import asyncio
 import codecs
 import logging
 import struct
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from enum import IntEnum
@@ -20,6 +20,7 @@ from construct import Byte
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from . import flash
 from . import settings as cfg
 from . import week as week_codec
 from .settings import Access, Name, Settings
@@ -56,6 +57,12 @@ EQ3BT_MAX_OFFSET = 3.5
 
 UI_RUNNING = 4  # ui state of a status: any other is a start-up phase or a fault screen
 RADIO_SILENCES = 3  # scans in a row without the radio's answer before it is taken for eQ-3's
+UPDATE_TRIES = 3  # of the whole update
+UPDATE_RETRY = 10  # seconds before the next one
+STEP_TRIES = 5  # of each step before and after the transfers
+STEP_RETRY = 5
+PIN_OFF, BROKE_OFF = "pin_off", "update_broke_off"  # notes for the owner
+RADIO_RESTART = 10  # seconds the Bluetooth chip takes to start its new image
 REPLY_TIMEOUT = 5  # seconds for a command's own answer, after the request itself
 
 
@@ -76,6 +83,11 @@ def _status_query() -> bytes:
         time.minute,
         time.second,
     )
+
+
+def _radio_version(app_info) -> str:
+    """Product id (2 bytes), major, minor."""
+    return f"{app_info[2]}.{app_info[3]}"
 
 
 def _is_status_reply(data) -> bool:
@@ -122,6 +134,7 @@ class Thermostat:
         self._status = None
         self._presets = None
         self._device_data = None
+        self.radio_version: str | None = None  # the Bluetooth chip's own, as "5.3"
         self._schedule = {}
         # The week as last seen, from every schedule answer and every write, whichever path sent
         # them (the card, the set_schedule action, the Fetch Schedule button): day name -> periods.
@@ -139,6 +152,7 @@ class Thermostat:
         self.room_temperature: float | None = None
         # None without BTHome sensors, as on stock firmware.
         self.advertising: bool | None = None
+        self._may_run_new = False  # an update ended with its last part sent
         self._last_read_ok = False
         self.default_away_hours: float = 30 * 24
         self.default_away_temp: float = EQ3BT_AWAY_TEMP
@@ -214,6 +228,11 @@ class Thermostat:
         if self.advertising is None:
             return self._last_read_ok
         return self.advertising and self.target_temperature != -1
+
+    @property
+    def read_ok(self) -> bool:
+        """The last read of its status worked."""
+        return self._last_read_ok
 
     def handle_read_failed(self):
         self._last_read_ok = False
@@ -651,8 +670,8 @@ class Thermostat:
     @property
     def config_read(self) -> bool:
         """The firmware is known, and on 2.0x every setting was read (or the radio is eQ-3's)."""
-        if self.custom_firmware is None:
-            return False
+        if self.custom_firmware is None or self._presets is None:
+            return False  # no presets: its status was only read on the date screen, or not at all
         if not self.custom_firmware or self._radio_asked_after is not None:
             return True  # eQ-3's firmware, or a radio that stays silent: nothing more to read
         return bool(self.settings and self.adv_interval and self.access and self.adv_name)
@@ -660,6 +679,7 @@ class Thermostat:
     @asynccontextmanager
     async def _exclusive(self, wait: float | None = None):
         """One exchange. Its wait for a connection slot counts from here, not from its turn."""
+        self._conn.raise_if_updating()
         deadline = self._conn.deadline(wait)
         async with self._exchange:
             self._deadline = deadline
@@ -681,7 +701,10 @@ class Thermostat:
         waiter = (match, future)
         self._waiters.append(waiter)
         try:
-            await self._conn.async_make_request(command, self._deadline)
+            if self.updating:
+                await self._conn.async_own_request(command)
+            else:
+                await self._conn.async_make_request(command, self._deadline)
             return await asyncio.wait_for(future, REPLY_TIMEOUT)
         except TimeoutError as err:
             sent = command() if callable(command) else command
@@ -696,15 +719,19 @@ class Thermostat:
         return Access.parse(await self._async_ask(cfg.READ_KEY, cfg.is_access_reply))
 
     async def async_read_config(self):
-        """Ask which firmware it runs, once, and on 2.0x read every setting."""
+        """Ask which firmware it runs, and on 2.0x read every setting."""
         async with self._exclusive():
             await self._async_read_config()
 
     async def _async_read_config(self):
-        if self._device_data is None:
-            await self._async_ask(bytes([PROP_ID_QUERY]), _is_info_reply)
+        # Each time: it may have been updated with the web page.
+        await self._async_ask(bytes([PROP_ID_QUERY]), _is_info_reply)
         if not self.custom_firmware:
             return
+        try:
+            self.radio_version = _radio_version(await self._conn.async_read(flash.APP_INFO))
+        except Exception as ex:  # noqa: BLE001  only the firmware update uses it
+            _LOGGER.debug("[%s] the Bluetooth chip's version was not read: %s", self.name, ex)
         # All need the 2.0x radio too (PROTOCOL.md 5.6): one still on eQ-3's firmware drops them. After
         # RADIO_SILENCES scans in a row with no answer (and only a missing answer, not a dropped
         # link or a refused key), they are not asked again for a day: each waits out a timeout.
@@ -723,6 +750,182 @@ class Thermostat:
             return
         self._radio_silences = 0
         self._radio_asked_after = None
+
+    async def async_install_firmware(
+        self, main: bytes, main_version: int, radio: bytes, radio_version: str, progress, note, pin_owed: bool
+    ):
+        """Update both chips, or the one that is missing after an update that broke off.
+
+        progress(0 to 100). note(PIN_OFF or BROKE_OFF, whether it is so): for the owner, if this is cut
+        short. pin_owed: an earlier update left the PIN off. Raises an error that says what to do.
+        """
+        self._conn.raise_if_updating()
+        async with AsyncExitStack() as turn:
+            await turn.enter_async_context(self._conn.async_turn_to_update())
+            await self._async_update_firmware(
+                turn, main, main_version, radio, radio_version, progress, note, pin_owed
+            )
+
+    async def _async_update_firmware(
+        self, turn, main, main_version, radio, radio_version, progress, note, pin_owed
+    ):
+        async with self._exchange, self._conn.async_own_links() as connect:
+            try:
+                await connect()
+            except Exception as err:  # noqa: BLE001
+                raise HomeAssistantError(f"{self.name}: no Bluetooth connection. Nothing was changed") from err
+            await turn.aclose()  # the next one may start
+            progress(0)
+            asks_for_pin = await self._async_asks_for_pin()
+            pin = asks_for_pin or pin_owed
+            had_key = bool(self.access and self.access.key_in_force)
+            link = None
+            try:
+                if asks_for_pin:  # it shuts the only channel that takes an update
+                    note(PIN_OFF, True)
+                    self.access = replace(self.access, pin_gate_on=False)
+                    if not await self._async_try("turn its PIN off", lambda: self._async_set_pin_gate(False)):
+                        raise flash.LockedOut(f"{self.name}: its PIN could not be turned off. Nothing was updated")
+                for attempt in range(1, UPDATE_TRIES + 1):
+                    try:
+                        link = await self._async_install(
+                            connect, main, main_version, radio, radio_version, progress, note
+                        )
+                        break
+                    except flash.LockedOut:
+                        raise
+                    except Exception as err:  # noqa: BLE001  the link, or the transfer
+                        if attempt == UPDATE_TRIES:
+                            if isinstance(err, HomeAssistantError):
+                                raise
+                            raise flash.FlashError(
+                                f"{self.name}: the update stopped ({err!r}). {flash.KEEP_BATTERIES}"
+                            ) from err
+                        _LOGGER.warning("[%s] trying the update again: %s", self.name, err or repr(err))
+                        await asyncio.sleep(UPDATE_RETRY)
+            finally:
+                # The clock also if only the Bluetooth chip's part failed: the new version does not heat
+                # without it. After the PIN, as it starts the valve measurement, during which the
+                # thermostat does not answer.
+                heats = True
+                if link is None and not await self._async_try("connect", connect, 1):
+                    pin, heats = False, not self._runs(main_version)  # later: async_turn_pin_back_on, lost_clock.py
+                if pin and await self._async_try("turn its PIN on again", lambda: self._async_pin_back(had_key)):
+                    note(PIN_OFF, False)
+                if heats and self._runs(main_version):
+                    heats = await self._async_try("set its clock", self._async_set_clock)
+            if not heats:
+                raise HomeAssistantError(
+                    f"{self.name} is updated, but does not heat yet: its clock could not be set. "
+                    "Home Assistant tries again in some minutes"
+                )
+
+    async def async_turn_pin_back_on(self) -> None:
+        """What an update could not do at its end, for lack of a connection."""
+        async with self._exclusive():
+            await self._async_pin_back(had_key=self.uses_key_from_options())
+
+    async def _async_set_clock(self) -> None:
+        await self._async_ask(_status_query, _is_status_reply)
+
+    async def _async_asks_for_pin(self) -> bool:
+        try:
+            return (await self._async_read_access()).pin_gate_on
+        except Exception as err:  # noqa: BLE001
+            if self.access and self.access.pin_gate_on:
+                raise flash.LockedOut(f"{self.name}: its PIN could not be turned off. Nothing was changed") from err
+            return False  # a thermostat left in update mode may not answer, and its PIN is off already
+
+    async def _async_set_pin_gate(self, on: bool) -> None:
+        await self._async_checked(cfg.set_bluetooth(cfg.BLUETOOTH_PIN_GATE, on))
+
+    async def _async_pin_back(self, had_key: bool) -> None:
+        if had_key and not (await self._async_read_access()).key_in_force:
+            raise ValueError("it lost its encryption key, and the PIN would lock Home Assistant out")
+        await self._async_set_pin_gate(True)
+        if self.access:
+            self.access = replace(self.access, pin_gate_on=True)
+
+    async def _async_try(self, what: str, step, tries: int | None = None) -> bool:
+        for attempt in range(1, (tries or STEP_TRIES) + 1):
+            if attempt > 1:
+                await asyncio.sleep(STEP_RETRY)
+            try:
+                await step()
+                return True
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("[%s] could not %s (try %d): %r", self.name, what, attempt, err)
+        return False
+
+    async def _async_install(self, connect, main, main_version, radio, radio_version, progress, note):
+        """Returns the link to the updated Bluetooth chip, if it was one of the chips updated."""
+        client = await self._async_link_for_update(connect)
+        if not self._runs(main_version):
+            chip = flash.MainProcessor(client, self.name)
+            await chip.async_listen()
+            # The last try may have ended without the answer that says it took the image.
+            asked, self._may_run_new = self._may_run_new, False
+            if not asked or not await self._async_new_version(chip, main_version):
+
+                def begun():
+                    note(BROKE_OFF, True)
+                    self._last_read_ok = False  # until it is read again: the owner may end it with the web page
+
+                try:
+                    await chip.async_flash(main, lambda done: progress(35 * done), begun)
+                finally:
+                    self._may_run_new = chip.may_have_it
+                if not await self._async_new_version(chip, main_version):
+                    raise flash.FlashError(f"{self.name} did not start the new version. {flash.KEEP_BATTERIES}")
+            note(BROKE_OFF, False)
+        link = None
+        if self.radio_version != radio_version:
+            await flash.async_flash_radio(client, self.name, radio, lambda done: progress(35 + 60 * done))
+            await asyncio.sleep(RADIO_RESTART)
+            link = await self._async_link_for_update(connect)
+            if self.radio_version != radio_version:
+                raise flash.FlashError(
+                    f"{self.name}: its Bluetooth chip still runs {self.radio_version}. Install again"
+                )
+        self._radio_silences = 0  # the old image may have been silent
+        self._radio_asked_after = None
+        progress(100)
+        return link
+
+    def _runs(self, main_version: int) -> bool:
+        return self._device_data is not None and self._device_data.version == main_version
+
+    async def _async_new_version(self, chip, main_version: int) -> bool:
+        if answer := await chip.async_version():
+            self.handle_notification(bytearray(answer))
+        return self._runs(main_version)
+
+    async def _async_link_for_update(self, connect):
+        """A new link, with the Bluetooth chip's version read over it."""
+
+        async def read(client):
+            app_info = await asyncio.wait_for(client.read_gatt_char(flash.APP_INFO), flash.STEP_LIMIT)
+            self.radio_version = _radio_version(app_info)
+            self._notify()  # known from now on, also if the update stops halfway
+            return client
+
+        client = await connect()
+        try:
+            return await read(client)
+        except Exception as err:  # noqa: BLE001  a new image may have another GATT layout
+            if not await self._conn.async_clear_stale_layout(err):
+                raise
+            return await read(await connect())
+
+    @property
+    def updating(self) -> bool:
+        return self._conn.updating
+
+    async def async_wait_for_update(self) -> None:
+        """Until a running firmware update has ended."""
+        if self.updating:  # the unload ends one that waits for its start, and other commands
+            async with self._exchange:
+                pass
 
     async def async_change_settings(self, **changes):
         """Change some of the 2.0x settings. A value may be a function of the value read now.

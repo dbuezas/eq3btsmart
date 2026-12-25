@@ -45,6 +45,14 @@
     "bthome_disabled": {
       "title": "{name}: BTHome sensors disabled",
       "description": "Enable them."
+    },
+    "pin_off": {
+      "title": "{name}: PIN off for the update",
+      "description": "It comes back on by itself. If not, turn it on again."
+    },
+    "update_broke_off": {
+      "title": "{name} does not heat: firmware update",
+      "description": "It heats again at the end. If the update broke off, install it again. Leave the batteries in."
     }
   }
 }

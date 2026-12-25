@@ -3,6 +3,14 @@
     "bthome_disabled": {
       "title": "{name}: sensori BTHome disabilitati",
       "description": "Riattivali."
+    },
+    "pin_off": {
+      "title": "{name}: PIN disattivato per l'aggiornamento",
+      "description": "Si riattiva da solo. Se no, riattivalo."
+    },
+    "update_broke_off": {
+      "title": "{name} non riscalda: aggiornamento firmware",
+      "description": "Riscalda di nuovo alla fine. Se l'aggiornamento si è interrotto, installalo di nuovo. Non togliere le batterie."
     }
   }
 }

@@ -152,6 +152,7 @@ class ConnectionSwitch(Base):
         await self._thermostat._conn.async_make_request("ONLY CONNECT")
 
     async def async_turn_off(self):
+        self._thermostat._conn.raise_if_updating()
         if self._thermostat._conn._conn:
             await self._thermostat._conn._conn.disconnect()
 

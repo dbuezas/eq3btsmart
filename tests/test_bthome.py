@@ -28,7 +28,7 @@ DOMAIN = "dbuezas_eq3btsmart"
 MAC = "00:1A:22:AA:BB:CC"
 CLIMATE = "climate.trv"
 # What a scan of a 2.0x thermostat sends: the status, then its settings (PROTOCOL.md 5.3, 5.6).
-SCAN = [0x03, 0x16, 0x22, 0x51, 0x5B]
+SCAN = [0x03, 0x00, 0x16, 0x22, 0x51, 0x5B]
 LIB = "custom_components.dbuezas_eq3btsmart.python_eq3bt.eq3bt"
 REQUEST = f"custom_components.{DOMAIN}.python_eq3bt.eq3bt.bleakconnection.BleakConnection.async_make_request"
 
@@ -58,6 +58,8 @@ class Valve:
         # The 0x16 reply after 01 16, in PROTOCOL.md's order: comfort, eco, offset, window temp and
         # time, boost minutes and percent, screen mask and seconds, contrast, autodetect, descaling.
         self.settings = bytearray([42, 34, 7, 24, 3, 5, 80, 0x0F, 3, 4, 1, 0, 0])
+        self.app_info = bytes([1, 0, 5, 3])  # the Bluetooth chip's version, 5.3
+        self.release = None  # the newest firmware on GitHub
         self.window_time = 3  # the Window Open Timeout, in 5 minutes
         self.adv_interval = 2
         self.access_flags = 0b01  # broadcast on, no PIN gate
@@ -180,7 +182,18 @@ def valve(enable_custom_integrations, enable_bluetooth):
     async def request(connection, value, deadline=None):
         await valve.request(connection, value)
 
-    with patch(REQUEST, request), patch.object(BleakConnection, "is_connected", True):
+    async def read(connection, uuid):
+        return valve.app_info
+
+    async def newest(coordinator):
+        return valve.release
+
+    with (
+        patch(REQUEST, request),
+        patch.object(BleakConnection, "is_connected", True),
+        patch.object(BleakConnection, "async_read", read),
+        patch(f"custom_components.{DOMAIN}.firmware.FirmwareCoordinator._async_newest", newest),
+    ):
         yield valve
 
 
@@ -321,6 +334,7 @@ async def test_every_entity_follows_the_availability(hass, valve):
         "button.trv_fetch_schedule",
         "sensor.trv_firmware_version",
         "sensor.trv_serial",
+        "update.trv_firmware",
     }
     await broadcast(hass, numbers(12, 19, 50))
     assert hass.states.get(CLIMATE).attributes["temperature"] == 19
@@ -1680,3 +1694,179 @@ async def test_a_renamed_entity_keeps_its_ids(hass, valve, domain, old, new):
     after = registry.async_get(before.entity_id)
     assert (after.entity_id, after.unique_id, after.original_name) == (f"{domain}.mine", unique_id, new)
     assert hass.states.get(f"{domain}.mine").state != "unavailable"
+
+
+# ---- the firmware update --------------------------------------------------------------------------
+
+UPDATE = "update.trv_firmware"
+
+
+def newest_firmware():
+    from custom_components.dbuezas_eq3btsmart.firmware import Image, Release
+
+    return Release("2.03", "https://x", "notes", Image("m", "", 1, 203), Image("r", "", 1, "5.3"))
+
+
+@pytest.mark.parametrize(("version", "radio", "state", "installed"), [
+    (202, 2, "on", "2.02"),
+    (203, 3, "off", "2.03"),
+    (203, 2, "on", "2.03 (Bluetooth chip not updated)"),
+    (204, 4, "off", "2.04"),  # a development build
+])
+async def test_the_firmware_update_is_offered(hass, valve, version, radio, state, installed):
+    valve.release, valve.version, valve.app_info = newest_firmware(), version, bytes([1, 0, 5, radio])
+    await setup_trv(hass)
+    shown = hass.states.get(UPDATE)
+    assert (shown.state, shown.attributes["installed_version"], shown.attributes["latest_version"]) == (
+        state, installed, "2.03"
+    )
+
+
+async def test_the_firmware_update_is_not_offered_on_eq3s_firmware(hass, valve):
+    valve.release, valve.version = newest_firmware(), 148
+    await setup_trv(hass, bthome=False)
+    assert hass.states.get(UPDATE) is None
+
+
+async def test_the_firmware_update_ends_when_eq3s_firmware_is_put_back(hass, valve):
+    valve.release, valve.version = newest_firmware(), 202
+    entry = await setup_trv(hass)
+    assert state(hass, UPDATE) == "on"
+    valve.version = 148
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert state(hass, UPDATE) == "unknown"
+    valve.reachable = False  # after a restart only the saved version is known
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert state(hass, UPDATE) == "unknown"
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+
+
+async def test_a_thermostat_left_in_update_mode_can_be_updated_after_a_restart(hass, valve):
+    valve.release, valve.version = newest_firmware(), 202
+    entry = await setup_trv(hass)
+    valve.reachable = False
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(UPDATE).state == "on"
+    assert hass.states.get(UPDATE).attributes["installed_version"] == "2.02"
+
+
+async def test_added_on_the_date_screen_is_read_again_soon(hass, valve):
+    """The status on the date screen is not used; without this the presets are missing for a day."""
+    valve.ui_state = 0
+    await setup_trv(hass)
+    await broadcast(hass, flags())
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert state(hass, "number.trv_comfort") == "unknown"
+    valve.ui_state = 4
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=20, seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert state(hass, "number.trv_comfort") == "21.0"
+
+
+async def test_a_pin_left_off_shows_until_it_is_on(hass, valve):
+    valve.release, valve.version = newest_firmware(), 202
+    entry = await setup_trv(hass)
+    issues = lambda: [i for d, i in ir.async_get(hass).issues if i.startswith(("pin_off", "update_"))]  # noqa: E731
+
+    async def install(thermostat, *args):
+        assert args[-1] is False
+        args[-2]("pin_off", True)
+        args[-2]("update_broke_off", True)
+        thermostat._last_read_ok = False
+
+    with (
+        patch(f"{LIB}.eq3btsmart.Thermostat.async_install_firmware", install),
+        patch(f"custom_components.{DOMAIN}.update.async_download"),
+    ):
+        await hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+    assert len(issues()) == 2
+    valve.access_flags |= 0b10
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not issues()
+
+
+@pytest.mark.parametrize("options", [{"conf_encryption_key": KEY}, {}], ids=["key", "paired"])
+async def test_a_pin_left_off_is_turned_on_later(hass, valve, options):
+    valve.release, valve.version = newest_firmware(), 203
+    await setup_trv(hass, **options)
+    entity = hass.data["update"].get_entity(UPDATE)
+    entity._note("pin_off", True)
+    valve.reachable = False
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entity._noted("pin_off")
+    valve.reachable, valve.key_in_force = True, bool(options)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=20, seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not entity._noted("pin_off") and valve.access_flags & 0b10
+
+
+async def test_ending_the_script_does_not_end_the_update(hass, valve):
+    """The transfer goes on: cut short, it leaves a thermostat that does not heat."""
+    valve.release, valve.version = newest_firmware(), 202
+    await setup_trv(hass)
+    begun, go_on, done = asyncio.Event(), asyncio.Event(), []
+
+    async def install(*args):
+        begun.set()
+        await go_on.wait()
+        done.append(True)
+
+    with (
+        patch(f"{LIB}.eq3btsmart.Thermostat.async_install_firmware", install),
+        patch(f"custom_components.{DOMAIN}.update.async_download"),
+    ):
+        call = hass.async_create_task(
+            hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+        )
+        await begun.wait()
+        call.cancel()
+        go_on.set()
+        await hass.async_block_till_done()
+    assert done and hass.states.get(UPDATE).attributes["in_progress"] is False
+
+
+@pytest.mark.parametrize("works", [True, False])
+async def test_installing_the_firmware(hass, valve, works):
+    valve.release, valve.version = newest_firmware(), 202
+    await setup_trv(hass)
+    seen = []
+
+    async def install(thermostat, main, main_version, radio, radio_version, progress, note, pin_owed):
+        assert (main, main_version, radio, radio_version) == (b"m", 203, b"r", "5.3")
+        waiting = hass.states.get(UPDATE).attributes
+        assert (waiting["in_progress"], waiting["update_percentage"]) == (True, None)
+        progress(40.7)
+        seen.append(hass.states.get(UPDATE).attributes)
+        valve.version = 203
+        thermostat.handle_notification(bytearray(valve.answer(b"\x00")))
+        if not works:
+            valve.app_info = bytes([1, 0, 4, 6])
+            thermostat.radio_version = "4.6"
+            raise HomeAssistantError("it stopped")
+
+    async def download(hass, image):
+        return image.url.encode()
+
+    with (
+        patch(f"{LIB}.eq3btsmart.Thermostat.async_install_firmware", install),
+        patch(f"custom_components.{DOMAIN}.update.async_download", download),
+    ):
+        call = hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+        if works:
+            await call
+        else:
+            with pytest.raises(HomeAssistantError, match="it stopped"):
+                await call
+    await hass.async_block_till_done()
+    assert (seen[0]["in_progress"], seen[0]["update_percentage"]) == (True, 40)
+    state = hass.states.get(UPDATE)
+    assert (state.state, state.attributes["in_progress"]) == ("off" if works else "on", False)
+    if works:
+        assert hass.states.get("switch.trv_window_manual_open") is not None  # new in 2.03, with no restart
