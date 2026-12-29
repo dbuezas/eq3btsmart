@@ -160,6 +160,7 @@ class Thermostat:
         self.settings: Settings | None = None
         self.access: Access | None = None
         self.adv_interval: int | None = None
+        self.auto_lock: int | None = None
         self.adv_name: Name | None = None
         # One 2.0x exchange at a time: a read-modify-write must not interleave with another, and
         # two waiters for the same answer would both take the first one.
@@ -314,6 +315,8 @@ class Thermostat:
             self.settings = Settings.parse(data)
         elif cfg.is_adv_interval_reply(data):
             self.adv_interval = data[2]
+        elif cfg.is_auto_lock_reply(data):
+            self.auto_lock = data[2]
         elif cfg.is_access_reply(data):
             self.access = Access.parse(data)
         elif cfg.is_name_reply(data):
@@ -674,7 +677,16 @@ class Thermostat:
             return False  # no presets: its status was only read on the date screen, or not at all
         if not self.custom_firmware or self._radio_asked_after is not None:
             return True  # eQ-3's firmware, or a radio that stays silent: nothing more to read
-        return bool(self.settings and self.adv_interval and self.access and self.adv_name)
+        auto_lock = self.auto_lock or not self.has_auto_lock
+        return bool(self.settings and self.adv_interval and self.access and self.adv_name and auto_lock)
+
+    @property
+    def has_auto_lock(self) -> bool:
+        """Both chips run 2.04 or later: an older radio drops the command."""
+        if self._device_data is None or self.radio_version is None:
+            return False
+        radio = tuple(map(int, self.radio_version.split(".")))
+        return self._device_data.version >= 204 and radio >= (5, 4)
 
     @asynccontextmanager
     async def _exclusive(self, wait: float | None = None):
@@ -718,6 +730,9 @@ class Thermostat:
     async def _async_read_access(self) -> Access:
         return Access.parse(await self._async_ask(cfg.READ_KEY, cfg.is_access_reply))
 
+    async def _async_read_auto_lock(self) -> None:
+        await self._async_ask(cfg.set_auto_lock(0), cfg.is_auto_lock_reply)
+
     async def async_read_config(self):
         """Ask which firmware it runs, and on 2.0x read every setting."""
         async with self._exclusive():
@@ -742,6 +757,8 @@ class Thermostat:
             await self._async_ask(cfg.set_adv_interval(0), cfg.is_adv_interval_reply)
             await self._async_read_access()
             await self._async_ask(cfg.READ_NAME, lambda d: cfg.is_name_reply(d, 0x02))
+            if self.has_auto_lock:
+                await self._async_read_auto_lock()
         except TimeoutError as ex:
             self._radio_silences += 1
             if self._radio_silences >= RADIO_SILENCES:
@@ -812,6 +829,8 @@ class Thermostat:
                     pin, heats = False, not self._runs(main_version)  # later: async_turn_pin_back_on, lost_clock.py
                 if pin and await self._async_try("turn its PIN on again", lambda: self._async_pin_back(had_key)):
                     note(PIN_OFF, False)
+                if heats and self.has_auto_lock and not self.auto_lock:  # new: the next scan may be a day away
+                    await self._async_try("read its automatic child lock", self._async_read_auto_lock, 1)
                 if heats and self._runs(main_version):
                     heats = await self._async_try("set its clock", self._async_set_clock)
             if not heats:
@@ -960,6 +979,10 @@ class Thermostat:
     async def async_set_adv_interval(self, choice: int):
         async with self._exclusive():
             await self._async_checked(cfg.set_adv_interval(choice))
+
+    async def async_set_auto_lock(self, choice: int):
+        async with self._exclusive():
+            await self._async_checked(cfg.set_auto_lock(choice))
 
     async def async_read_access(self) -> Access:
         """The radio's report, read now: whether a key is in force, and the PIN gate."""

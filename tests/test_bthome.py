@@ -62,6 +62,7 @@ class Valve:
         self.release = None  # the newest firmware on GitHub
         self.window_time = 3  # the Window Open Timeout, in 5 minutes
         self.adv_interval = 2
+        self.auto_lock = 1  # off; only 2.04 on both chips answers it
         self.access_flags = 0b01  # broadcast on, no PIN gate
         self.name = b"TRV"
         self.key_in_force = False
@@ -152,6 +153,13 @@ class Valve:
         if value[0] == 0x22:
             self.adv_interval = value[1] or self.adv_interval
             return tagged(self.adv_interval)
+        if value[0] == 0x27:
+            if self.version < 204 or self.app_info[2:] < bytes([5, 4]):
+                return None  # dropped
+            if value[1] > 6 or 0x27 in self.refuse:
+                return tagged(0xFF)
+            self.auto_lock = value[1] or self.auto_lock
+            return tagged(self.auto_lock)
         if value[0] == 0x1D and 0x1D in self.refuse:
             return tagged(value[1], 0xFF)
         if value[0] == 0x1D:
@@ -893,6 +901,44 @@ async def test_the_broadcast_interval(hass, valve):
     await set_entity(hass, "select", "select_option", "select.trv_broadcast_interval", option="2 s")
     assert sent_after(valve, count) == ["2203"]
     assert state(hass, "select.trv_broadcast_interval") == "2 s"
+
+
+AUTO_LOCK = "select.trv_automatic_child_lock"
+
+
+async def test_the_automatic_child_lock(hass, valve):
+    valve.version, valve.app_info = 204, bytes([1, 0, 5, 4])
+    await setup_trv(hass)
+    assert state(hass, AUTO_LOCK) == "Off"
+    count = len(valve.commands)
+    for choice, option in enumerate(["Off", "10 s", "30 s", "60 s", "5 min", "1 hour"], 1):
+        await set_entity(hass, "select", "select_option", AUTO_LOCK, option=option)
+        assert valve.auto_lock == choice
+        assert state(hass, AUTO_LOCK) == option
+    assert sent_after(valve, count) == [f"270{choice}" for choice in range(1, 7)]
+    valve.refuse = {0x27}
+    with pytest.raises(HomeAssistantError, match="refused"):
+        await set_entity(hass, "select", "select_option", AUTO_LOCK, option="Off")
+    assert state(hass, AUTO_LOCK) == "1 hour"
+
+
+@pytest.mark.parametrize(("version", "radio"), [(203, (5, 3)), (204, (5, 3)), (203, (5, 4))])
+async def test_no_automatic_child_lock_before_2_04_on_both_chips(hass, valve, version, radio):
+    valve.version, valve.app_info = version, bytes([1, 0, *radio])
+    await setup_trv(hass)
+    assert hass.states.get(AUTO_LOCK) is None
+    assert 0x27 not in {c[0] for c in valve.commands}
+    assert state(hass, "select.trv_broadcast_interval") == "1 s"
+
+
+async def test_the_automatic_child_lock_goes_with_a_downgrade(hass, valve):
+    valve.version, valve.app_info = 204, bytes([1, 0, 5, 10])  # 5.10 is newer than 5.4
+    await setup_trv(hass)
+    assert state(hass, AUTO_LOCK) == "Off"
+    valve.version, valve.app_info = 203, bytes([1, 0, 5, 3])
+    await hass.data["climate"].get_entity(CLIMATE).async_scan()
+    await hass.async_block_till_done()
+    assert state(hass, AUTO_LOCK) == "unavailable"
 
 
 async def test_the_pin_gate_needs_the_encryption_key(hass, valve):

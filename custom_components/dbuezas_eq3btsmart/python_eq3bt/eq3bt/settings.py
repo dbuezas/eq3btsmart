@@ -24,6 +24,7 @@ CONTRAST = 0x1A
 DESCALE = 0x17
 AUTODETECT = 0xE0
 ADV_INTERVAL = 0x22
+AUTO_LOCK = 0x27
 BLUETOOTH = 0x1D
 PIN = 0x1E
 UNPAIR = 0x1F
@@ -112,6 +113,10 @@ def is_adv_interval_reply(data: bytes) -> bool:
     return is_tagged(data, ADV_INTERVAL) and 1 <= data[2] <= 3
 
 
+def is_auto_lock_reply(data: bytes) -> bool:
+    return is_tagged(data, AUTO_LOCK) and 1 <= data[2] <= 6
+
+
 def is_access_reply(data: bytes) -> bool:
     return len(data) >= 13 and data[0] == KEY and data[1] in (1, 2)
 
@@ -124,7 +129,7 @@ def is_tagged(data: bytes, tag: int) -> bool:
     """`01 <tag> ...`, the answer to a 2.0x command.
 
     The info reply (`01 <version> 00 00 <serial>`) starts with 01 too, and is as long. The tags read
-    here (0x16, 0x22) are never a firmware version (105 to 148 on eQ-3's, 200 and up on 2.0x), so
+    here (0x16, 0x22, 0x27) are never a firmware version (105 to 148 on eQ-3's, 200 and up on 2.0x), so
     the second byte alone tells them apart.
     """
     return len(data) >= 3 and data[0] == TAGGED and data[1] == tag
@@ -157,6 +162,11 @@ def set_autodetect(on: bool) -> bytes:
 def set_adv_interval(choice: int) -> bytes:
     """1 about 0.5 s, 2 about 1 s, 3 about 2 s; 0 only reads it."""
     return bytes([ADV_INTERVAL, choice])
+
+
+def set_auto_lock(choice: int) -> bytes:
+    """1 off, 2 after 10 s, 3 30 s, 4 60 s, 5 5 min, 6 1 hour without a touch; 0 only reads it."""
+    return bytes([AUTO_LOCK, choice])
 
 
 def set_bluetooth(item: int, on: bool) -> bytes:
