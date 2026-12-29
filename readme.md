@@ -127,8 +127,8 @@ in its web app, and the buttons and the wheel as event entities, for automations
 </p>
 
 - **Settings:** boost duration and valve opening, display contrast, idle screens and how long each
-  shows, the top bar, descaling, broadcast interval, ask for a pairing PIN,
-  and the Bluetooth name. **Find me** plays a short tune on the valve motor.
+  shows, the top bar, descaling, broadcast interval, automatic child lock (from 2.04), ask for
+  a pairing PIN, and the Bluetooth name. **Find me** plays a short tune on the valve motor.
 - **Open window:** see [below](#open-window).
 - **Events:** Boost, Mode and Comfort button (`press`, `long_press`, `hold_press`) and Wheel
   (`rotate_left`, `rotate_right`, with its `steps`).

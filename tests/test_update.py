@@ -238,6 +238,24 @@ async def test_both_chips_are_updated(update, caplog):
     assert update.device.links == 3 and "pin_off" not in update.notes  # asks for the PIN; sends; the second to read which image the Bluetooth chip runs
 
 
+async def test_the_automatic_child_lock_is_read_after_the_update_that_brings_it(update):
+    device, thermostat = update.device, update.thermostat
+    device.new_version, device.new_radio = 204, (5, 4)
+    command = device.command
+
+    def newer(client, data):
+        if data == b"\x27\x00" and device.version == 204 and device.radio == (5, 4):
+            return bytes([1, 0x27, 1]).ljust(15, b"\0")
+        return command(client, data)
+
+    device.command = newer
+    assert not thermostat.has_auto_lock
+    await thermostat.async_install_firmware(
+        b"".join(CHUNKS), 204, RADIO, "5.4", lambda done: None, lambda *a: None, False
+    )
+    assert thermostat.has_auto_lock and thermostat.auto_lock == 1
+
+
 # Without the first packet of a part, which has its length, the bootloader waits for another amount.
 FIRST = range(6, 41, 5)
 
